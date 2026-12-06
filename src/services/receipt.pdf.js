@@ -1,0 +1,178 @@
+/**
+ * Receipt PDF (A4) laid out like the Livinkey paper receipt:
+ *   title, logo, address, receipt no / date, tenant block, particulars table, Total / Received / Balance,
+ *   notes, two signature boxes, contact line.
+ */
+const fs = require("fs");
+const path = require("path");
+const PdfDoc = require("../utils/pdf.writer");
+
+const LOGO_FILE = path.join(__dirname, "../assets/livinkey-logo.jpg");
+let logoCache = null;
+const loadLogo = () => {
+    if (logoCache !== null) return logoCache || null;
+    try { logoCache = PdfDoc.jpeg(fs.readFileSync(LOGO_FILE)); } catch (_) { logoCache = false; }
+    return logoCache || null;
+};
+
+const DEFAULTS = {
+    title: "Rent Receipt",
+    address: "Near Happy Living PG, Lawgate, Phagwara, Punjab",
+    contact_line: "www.livinkey.com   |   livinkey@gmail.com   |   +91 98783 83497 ; +91 86998 84987",
+    terms: ["Booking amount will not be refunded.", "Security money will not be adjusted in rent, It'll be refunded after check-out.", "30 days prior notice is required to vacate the room."],
+    signatory_label: "Livinkey Signatory",
+    tenant_label: "Tenant Signature",
+};
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const isoParts = (v) => {
+    if (!v) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v instanceof Date ? v.toISOString() : String(v));
+    return m ? { y: m[1], m: Number(m[2]), d: m[3] } : null;
+};
+/** 01-12-26 */
+const fmtDay = (v) => { const p = isoParts(v); return p ? `${p.d}-${String(p.m).padStart(2, "0")}-${p.y.slice(2)}` : ""; };
+/** 03-Dec-26 */
+const fmtBooking = (v) => { const p = isoParts(v); return p ? `${p.d}-${MONTHS[p.m - 1]}-${p.y.slice(2)}` : ""; };
+
+const money = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "";
+    return Math.abs(v - Math.round(v)) < 0.005 ? String(Math.round(v)) : v.toFixed(2);
+};
+
+const isBookingItem = (it) => it && (it.key === "booking" || /^booking\s*amount/i.test(String(it.label || "")));
+
+/**
+ * Cleans up what the admin typed and works out the amounts.
+ *   booking_received_earlier = true : the Booking Amount line is NOT part of the Total (it was paid before this
+ *                                     receipt) and it is counted inside Received.
+ *   booking_received_earlier = false: the Booking Amount is an ordinary line of the Total.
+ *   received = money received besides an earlier booking amount (e.g. paid at check-in).
+ * Returns { items, total, received, received_extra, booking, balance }  (received = what the receipt shows).
+ */
+const normalizeReceipt = (r = {}) => {
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const items = (Array.isArray(r.items) ? r.items : []).map((it) => ({
+        key: it?.key ? String(it.key).slice(0, 20) : undefined,
+        label: String(it?.label ?? "").trim().slice(0, 120),
+        amount: it?.amount === "" || it?.amount === null || it?.amount === undefined || !Number.isFinite(Number(it.amount)) ? null : r2(Number(it.amount)),
+    })).filter((it) => it.label || it.amount !== null);
+    const earlier = r.booking_received_earlier === true || r.booking_received_earlier === 1 || r.booking_received_earlier === "1" || r.booking_received_earlier === "true";
+    const bookingAmt = r2(items.filter(isBookingItem).reduce((s, it) => s + (it.amount || 0), 0));
+    const total = r2(items.reduce((s, it) => s + ((earlier && isBookingItem(it)) ? 0 : (it.amount || 0)), 0));
+    const extra = r2(Number(r.received) || 0);
+    const received = r2(extra + (earlier ? bookingAmt : 0));
+    return { items, total, received, received_extra: extra, booking: bookingAmt, booking_received_earlier: earlier, balance: r2(total - received) };
+};
+
+const buildReceiptPdf = (receipt, settings = {}) => {
+    const pdf = new PdfDoc({ title: `Receipt ${receipt.receipt_no || ""}`.trim() });
+    const L = 60, R = 535, CW = R - L;
+    const calc = normalizeReceipt(receipt);
+    const set = { ...DEFAULTS, ...Object.fromEntries(Object.entries(settings || {}).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")) };
+    const terms = (Array.isArray(receipt.terms) && receipt.terms.length ? receipt.terms : Array.isArray(set.terms) ? set.terms : String(set.terms || "").split(/\r?\n/)).map((t) => String(t).trim()).filter(Boolean);
+
+    // ---- header
+    pdf.text(receipt.title || set.title, L, 40, { size: 11, bold: true, align: "center", width: CW });
+    let y = 62;
+    const logo = loadLogo();
+    if (logo) { const d = pdf.image(logo, (595.28 - 170) / 2, y, 170); y += d.height + 8; } else y += 8;
+    pdf.text(receipt.address || set.address, L, y, { size: 10, bold: true, align: "center", width: CW });
+    y += 40;
+
+    if (calc.items.length && calc.balance <= 0 && calc.total > 0) {
+        pdf.rect(R - 70, 36, 70, 24, { stroke: "#2e7d32", lineWidth: 1.4 });
+        pdf.text("PAID", R - 70, 41, { size: 13, bold: true, color: "#2e7d32", align: "center", width: 70 });
+    }
+
+    // ---- receipt no / date
+    const kv = (label, value, x, yy, lw, size = 12) => {
+        pdf.text(label, x, yy, { size, bold: true });
+        pdf.text(value || "", x + lw, yy, { size });
+    };
+    kv("Receipt No:", String(receipt.receipt_no || ""), L, y, 80);
+    kv("Date:", fmtDay(receipt.receipt_date), 340, y, 52);
+    y += 38;
+    kv("Name:", receipt.name, L, y, 80);
+    y += 17;
+    kv("PG Name:", receipt.pg_name, L, y, 80);
+    y += 17;
+    kv("Room No:", String(receipt.room_no || ""), L, y, 80);
+    kv("Mobile No:", receipt.mobile, 330, y, 76);
+    y += 38;
+    kv("Booking From:", fmtBooking(receipt.booking_from), L, y, 98);
+    kv("Booking Upto:", fmtBooking(receipt.booking_upto), 330, y, 96);
+    y += 44;
+
+    // ---- particulars table
+    const cols = [50, 305, 120];
+    const x1 = L + cols[0], x2 = x1 + cols[1];
+    const headH = 22, rowH = 19;
+    const lineW = 1.1;
+    const tableTop = y;
+    const rows = calc.items.length ? calc.items : [{ label: "", amount: null }];
+    const bodyH = rows.length * rowH;
+
+    pdf.rect(L, tableTop, CW, headH + bodyH, { stroke: "#000", lineWidth: lineW });
+    pdf.line(L, tableTop + headH, R, tableTop + headH, { lineWidth: lineW });
+    pdf.line(x1, tableTop, x1, tableTop + headH + bodyH, { lineWidth: lineW });
+    pdf.line(x2, tableTop, x2, tableTop + headH + bodyH, { lineWidth: lineW });
+    pdf.text("S. No.", L, tableTop + 5, { size: 11, bold: true, align: "center", width: cols[0] });
+    pdf.text("Particulars", x1, tableTop + 5, { size: 11, bold: true, align: "center", width: cols[1] });
+    pdf.text("Amount", x2, tableTop + 5, { size: 11, bold: true, align: "center", width: cols[2] });
+
+    let ry = tableTop + headH;
+    rows.forEach((it, i) => {
+        if (i > 0) pdf.line(L, ry, R, ry, { lineWidth: 0.6 });
+        pdf.text(calc.items.length ? String(i + 1) : "", L, ry + 4, { size: 11, align: "right", width: cols[0] - 3 });
+        pdf.text(it.label, x1 + 3, ry + 4, { size: 11 });
+        if (calc.booking_received_earlier && isBookingItem(it)) pdf.text("(received earlier)", x1, ry + 6, { size: 8, italic: true, color: "#666666", align: "right", width: cols[1] - 6 });
+        pdf.text(it.amount === null ? "" : money(it.amount), x2, ry + 4, { size: 11, align: "center", width: cols[2] });
+        ry += rowH;
+    });
+
+    // ---- notes (left) + totals (right)
+    const labelW = 110;
+    const lx = x2 - labelW; // label column x
+    const sums = [["Total", calc.total, 26], ["Received", calc.received, 28], ["Balance", calc.balance, 32]];
+    const sumTop = ry;
+    let sy = sumTop;
+    sums.forEach(([label, val, h]) => {
+        pdf.rect(lx, sy, labelW + cols[2], h, { stroke: "#000", lineWidth: lineW });
+        pdf.line(x2, sy, x2, sy + h, { lineWidth: lineW });
+        pdf.text(label, lx + 4, sy + h / 2 - 7, { size: 12.5, bold: true });
+        pdf.text(money(val), x2, sy + h / 2 - 6.5, { size: 12, align: "center", width: cols[2] });
+        sy += h;
+    });
+
+    const markers = ["(A)", "(B)", "(C)"];
+    let ny = sumTop + 5;
+    const noteW = lx - L - 34;
+    terms.slice(0, 6).forEach((t, i) => {
+        const lines = PdfDoc.wrap(t, noteW, 8);
+        pdf.text(markers[i] || `(${i + 1})`, L, ny, { size: 8 });
+        lines.forEach((ln) => { pdf.text(ln, L + 30, ny, { size: 8, align: "left" }); ny += 10.5; });
+        ny += 3;
+    });
+
+    // ---- signatures
+    const sigTop = Math.max(sy, ny) + 42;
+    const boxW = 222, boxH = 48;
+    pdf.rect(L, sigTop, boxW, boxH, { stroke: "#000", lineWidth: lineW });
+    pdf.rect(R - boxW, sigTop, boxW, boxH, { stroke: "#000", lineWidth: lineW });
+    if (set.signature_jpeg) {
+        try { pdf.image(PdfDoc.jpeg(set.signature_jpeg), L + 4, sigTop + 3, boxW - 8, boxH - 6); } catch (_) { /* unreadable signature: leave the box empty */ }
+    }
+    pdf.text(set.signatory_label, L, sigTop + boxH + 5, { size: 9.5, bold: true, align: "center", width: boxW });
+    pdf.text(set.tenant_label, R - boxW, sigTop + boxH + 5, { size: 9.5, bold: true, align: "center", width: boxW });
+
+    // ---- footer
+    pdf.text(set.contact_line, 30, sigTop + boxH + 62, { size: 9, color: "#1155cc", align: "center", width: 595.28 - 60 });
+    if (receipt.notes) {
+        PdfDoc.wrap(`Note: ${receipt.notes}`, CW, 9).slice(0, 4).forEach((ln, i) => pdf.text(ln, L, sigTop + boxH + 86 + i * 12, { size: 9, color: "#444444" }));
+    }
+    return pdf.toBuffer();
+};
+
+module.exports = { buildReceiptPdf, normalizeReceipt, isBookingItem, fmtDay, fmtBooking, DEFAULTS };
