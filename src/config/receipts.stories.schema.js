@@ -5,6 +5,29 @@
 const db = require("./db");
 
 async function ensureReceiptsAndStoriesSchema() {
+    // An older version of the app already had a `receipts` table with a different layout (receipt_number,
+    // amount, breakdown_json ...). CREATE TABLE IF NOT EXISTS would skip it, leaving the new Receipts module
+    // without its columns ("Unknown column 'total'"). If that legacy layout is found, rename it (data kept
+    // as `receipts_legacy`) so the correct table is created below. Nothing is dropped.
+    try {
+        const [cols] = await db.query(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
+        );
+        if (cols.length) {
+            const names = cols.map((c) => String(c.COLUMN_NAME).toLowerCase());
+            if (!names.includes("total") || !names.includes("receipt_no")) {
+                const [ex] = await db.query(
+                    "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts_legacy'"
+                );
+                const target = ex.length ? `receipts_legacy_${Date.now()}` : "receipts_legacy";
+                await db.query(`RENAME TABLE receipts TO ${target}`);
+                console.warn(`Receipts: old-layout table renamed to ${target}; creating the new receipts table.`);
+            }
+        }
+    } catch (e) {
+        console.error("Receipts legacy table check failed:", e.message);
+    }
+
     await db.query(`
         CREATE TABLE IF NOT EXISTS receipts (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,

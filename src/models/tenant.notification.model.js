@@ -1,5 +1,24 @@
 const db = require("../config/db");
 
+// Notifications older than this many days are deleted automatically (and hidden meanwhile).
+const RETENTION_DAYS = Math.max(parseInt(process.env.TENANT_NOTIFICATION_RETENTION_DAYS, 10) || 30, 1);
+
+/**
+ * Permanently delete tenant notifications older than the retention period (default 30 days).
+ * Deletes in batches so a large backlog never locks the table. Returns the number deleted.
+ */
+const purgeOldTenantNotifications = async () => {
+    let total = 0;
+    for (let i = 0; i < 200; i++) {
+        const [r] = await db.query(
+            `DELETE FROM tenant_notifications WHERE created_at < DATE_SUB(NOW(), INTERVAL ${RETENTION_DAYS} DAY) LIMIT 5000`
+        );
+        total += r.affectedRows;
+        if (r.affectedRows < 5000) break;
+    }
+    return total;
+};
+
 /**
  * Create a notification for a tenant
  */
@@ -110,7 +129,7 @@ const getTenantNotifications = async (tenantId, limit = 50, offset = 0) => {
             read_at,
             created_at
         FROM tenant_notifications
-        WHERE tenant_id = ?
+        WHERE tenant_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL ${RETENTION_DAYS} DAY)
         ORDER BY created_at DESC
         LIMIT ${parsedLimit} OFFSET ${parsedOffset}
         `,
@@ -144,7 +163,7 @@ const getUnreadTenantNotifications = async (tenantId, limit = 20) => {
             color,
             created_at
         FROM tenant_notifications
-        WHERE tenant_id = ? AND is_read = 0
+        WHERE tenant_id = ? AND is_read = 0 AND created_at >= DATE_SUB(NOW(), INTERVAL ${RETENTION_DAYS} DAY)
         ORDER BY created_at DESC
         LIMIT ${parsedLimit}
         `,
@@ -161,7 +180,7 @@ const getUnreadTenantCount = async (tenantId) => {
         `
         SELECT COUNT(*) as count
         FROM tenant_notifications
-        WHERE tenant_id = ? AND is_read = 0
+        WHERE tenant_id = ? AND is_read = 0 AND created_at >= DATE_SUB(NOW(), INTERVAL ${RETENTION_DAYS} DAY)
         `,
         [tenantId]
     );
@@ -191,7 +210,7 @@ const markAllTenantNotificationsAsRead = async (tenantId) => {
         `
         UPDATE tenant_notifications
         SET is_read = 1, read_at = NOW()
-        WHERE tenant_id = ? AND is_read = 0
+        WHERE tenant_id = ? AND is_read = 0 AND created_at >= DATE_SUB(NOW(), INTERVAL ${RETENTION_DAYS} DAY)
         `,
         [tenantId]
     );
@@ -248,5 +267,7 @@ module.exports = {
     markTenantNotificationAsRead,
     markAllTenantNotificationsAsRead,
     deleteTenantNotification,
-    getTenantNotificationById
+    getTenantNotificationById,
+    purgeOldTenantNotifications,
+    RETENTION_DAYS
 };

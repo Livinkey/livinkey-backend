@@ -178,6 +178,18 @@ async function startServer() {
         // Stories: remove media of expired stories (hourly)
         cron.schedule('20 * * * *', () => require('./controllers/story.controller').cleanupExpired());
 
+        // Tenant notifications older than 30 days (TENANT_NOTIFICATION_RETENTION_DAYS) are deleted automatically
+        const purgeNotifications = async () => {
+            try {
+                const n = await require('./models/tenant.notification.model').purgeOldTenantNotifications();
+                if (n) console.log(`🧹 Deleted ${n} tenant notification(s) older than the retention period`);
+            } catch (error) {
+                console.error('❌ Notification cleanup failed:', error.message);
+            }
+        };
+        cron.schedule('45 3 * * *', purgeNotifications);
+        setTimeout(purgeNotifications, 60 * 1000);
+
         // Housekeeping: expired smart links and old duplicate-guard rows
         cron.schedule('30 3 * * *', () => require('./services/links.service').purgeExpired());
         // ------------------------------------------------------------
