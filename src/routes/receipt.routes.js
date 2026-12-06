@@ -6,7 +6,8 @@ const roleMiddleware = require("../middleware/role.middleware");
 const permissionMiddleware = require("../middleware/permission.middleware");
 
 // Public, signed, expiring PDF link (sent to tenants over WhatsApp / SMS). No login.
-router.get("/file/:token/:name?", c.publicFile);
+router.get("/file/:token", c.publicFile);
+router.get("/file/:token/:name", c.publicFile);
 
 router.use(authMiddleware);
 router.use(roleMiddleware("super_admin", "admin"));
