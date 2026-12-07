@@ -81,6 +81,30 @@ async function ensureReceiptsAndStoriesSchema() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await db.query(`INSERT IGNORE INTO receipt_settings (id) VALUES (1)`);
 
+    // Receipt header: logo on the left, company details (name, GSTIN, PAN, address) on the right.
+    // Only an empty or the OLD default one-line address is replaced; a custom address is never touched.
+    try {
+        const { DEFAULTS } = require("../services/receipt.pdf");
+        await db.query(
+            "UPDATE receipt_settings SET address = ? WHERE id = 1 AND (address IS NULL OR TRIM(address) = '' OR address IN (?))",
+            [DEFAULTS.address, DEFAULTS.legacy_addresses]
+        );
+    } catch (e) { console.error("Receipts address migration:", e.message); }
+
+    // Booking amount is never part of the Total any more. Receipts saved under the old "booking is a normal line"
+    // rule (booking_received_earlier = 0) are recomputed once; the flag then becomes 1, so this never runs twice.
+    try {
+        const { normalizeReceipt } = require("../services/receipt.pdf");
+        const [old] = await db.query("SELECT id, items, received FROM receipts WHERE booking_received_earlier = 0 AND deleted_at IS NULL");
+        for (const r of old) {
+            let items = []; try { items = JSON.parse(r.items); } catch (_) { items = []; }
+            const c = normalizeReceipt({ items, received: Number(r.received) || 0 });
+            await db.query("UPDATE receipts SET total = ?, received_total = ?, balance = ?, booking_received_earlier = 1 WHERE id = ?", [c.total, c.received, c.balance, r.id]);
+        }
+        if (old.length) console.log(`Receipts: ${old.length} older receipt(s) recalculated (booking amount no longer in Total).`);
+    } catch (e) { console.error("Receipts booking migration:", e.message); }
+
+
     await db.query(`
         CREATE TABLE IF NOT EXISTS receipt_sends (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,

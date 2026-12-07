@@ -1,11 +1,11 @@
 /**
  * Maintenance slot rules.
  *
- *   For one service type (Electrician, Plumber ...) on one service date, at most MAINTENANCE_SLOT_LIMIT requests
- *   (default 3) are accepted. The 4th tenant has to pick another date.
+ *   ONLY the "Cleaning" service is limited: on one service date at most <cleaning limit> Cleaning requests
+ *   (default 3, editable by the Super Admin in Settings -> Operations) are accepted. The next tenant has to pick
+ *   another date. Every other service type (Electrician, Plumber, Carpenter, RO, AC ...) has NO limit.
  *
- *   MAINTENANCE_SLOT_LIMIT   default 3
- *   MAINTENANCE_SLOT_SCOPE   "global" (default: all PGs share the same technician pool)
+ *   MAINTENANCE_SLOT_SCOPE   "global" (default: all PGs share the same cleaning crew)
  *                            "pg"     (every PG has its own limit)
  *
  * Two tenants pressing "Submit" in the same second must not both win the last slot, so the final check runs
@@ -13,10 +13,16 @@
  */
 const crypto = require("crypto");
 const db = require("../config/db");
+const AppSettings = require("./app.settings.service");
 
 const TZ = process.env.APP_TIMEZONE || "Asia/Kolkata";
 
-const slotLimit = () => Math.max(1, parseInt(process.env.MAINTENANCE_SLOT_LIMIT, 10) || 3);
+/** Only these service types are capped per day. */
+const LIMITED_TYPES = ["cleaning"];
+const isLimitedType = (issueType) => LIMITED_TYPES.includes(String(issueType || "").trim().toLowerCase());
+
+/** Daily limit for a service type: a number for Cleaning, null (= unlimited) for everything else. */
+const limitFor = async (issueType) => (isLimitedType(issueType) ? AppSettings.getCleaningLimit() : null);
 const slotScope = () => (String(process.env.MAINTENANCE_SLOT_SCOPE || "global").toLowerCase() === "pg" ? "pg" : "global");
 
 /** Today's date (YYYY-MM-DD) in the business time zone. */
@@ -78,7 +84,11 @@ const getAvailability = async ({ issueType, from = null, days = 90, pgId = null 
     const start = normDate(from) && normDate(from) >= todayIso() ? normDate(from) : todayIso();
     const span = Math.min(Math.max(parseInt(days, 10) || 90, 1), 180);
     const end = addDays(start, span);
-    const limit = slotLimit();
+    const limit = await limitFor(issueType);
+    if (limit === null) {
+        // Unlimited service type: no date is ever full.
+        return { issue_type: issueType, limit: null, unlimited: true, scope: slotScope(), from: start, to: end, dates: {}, full_dates: [] };
+    }
     const booked = await bookedByDate({ issueType, from: start, to: end, pgId });
     const dates = {};
     const full = [];
@@ -87,14 +97,15 @@ const getAvailability = async ({ issueType, from = null, days = 90, pgId = null 
         dates[d] = { booked: booked[d], remaining, full: remaining === 0 };
         if (remaining === 0) full.push(d);
     });
-    return { issue_type: issueType, limit, scope: slotScope(), from: start, to: end, dates, full_dates: full };
+    return { issue_type: issueType, limit, unlimited: false, scope: slotScope(), from: start, to: end, dates, full_dates: full };
 };
 
 /** The next few dates (after `after`) that still have room - offered when the chosen date is full. */
 const suggestDates = async ({ issueType, after, pgId = null, count = 3 }) => {
     const start = addDays(after, 1);
+    const limit = await limitFor(issueType);
+    if (limit === null) return [];
     const booked = await bookedByDate({ issueType, from: start, to: addDays(start, 30), pgId });
-    const limit = slotLimit();
     const out = [];
     for (let i = 0; i <= 30 && out.length < count; i++) {
         const d = addDays(start, i);
@@ -104,11 +115,12 @@ const suggestDates = async ({ issueType, after, pgId = null, count = 3 }) => {
 };
 
 const slotError = async ({ issueType, date, pgId }) => {
+    const limit = await limitFor(issueType);
     const suggestions = await suggestDates({ issueType, after: date, pgId }).catch(() => []);
-    const err = new Error(`All ${slotLimit()} ${issueType} slots on ${prettyDate(date)} are booked. Please choose another date.`);
+    const err = new Error(`All ${limit} ${issueType} slots on ${prettyDate(date)} are booked. Please choose another date.`);
     err.status = 409;
     err.code = "SLOT_FULL";
-    err.details = { issue_type: issueType, date, limit: slotLimit(), suggested_dates: suggestions };
+    err.details = { issue_type: issueType, date, limit, suggested_dates: suggestions };
     return err;
 };
 
@@ -127,7 +139,8 @@ const assertBookable = async ({ tenantId, issueType, date, pgId = null }) => {
         const e = new Error(`You already have an open ${issueType} request for ${prettyDate(iso)}.`);
         e.status = 409; e.code = "DUPLICATE_REQUEST"; throw e;
     }
-    if ((await countBooked({ issueType, date: iso, pgId })) >= slotLimit()) throw await slotError({ issueType, date: iso, pgId });
+    const limit = await limitFor(issueType);
+    if (limit !== null && (await countBooked({ issueType, date: iso, pgId })) >= limit) throw await slotError({ issueType, date: iso, pgId });
     return iso;
 };
 
@@ -139,6 +152,8 @@ const lockName = (issueType, date, pgId) =>
  * up in the meantime. ALWAYS call the returned release() (finally block) - the lock belongs to the connection.
  */
 const lockAndVerify = async (conn, { issueType, date, pgId = null }) => {
+    const limit = await limitFor(issueType);
+    if (limit === null) return async () => {}; // unlimited service type: nothing to lock
     const name = lockName(issueType, date, pgId);
     const [[lock]] = await conn.query("SELECT GET_LOCK(?, 8) AS ok", [name]);
     if (Number(lock.ok) !== 1) {
@@ -147,9 +162,9 @@ const lockAndVerify = async (conn, { issueType, date, pgId = null }) => {
     }
     const release = async () => { try { await conn.query("SELECT RELEASE_LOCK(?)", [name]); } catch (_) { /* connection gone: lock is dropped with it */ } };
     try {
-        if ((await countBooked({ issueType, date, pgId, conn })) >= slotLimit()) throw await slotError({ issueType, date, pgId });
+        if ((await countBooked({ issueType, date, pgId, conn })) >= limit) throw await slotError({ issueType, date, pgId });
     } catch (e) { await release(); throw e; }
     return release;
 };
 
-module.exports = { slotLimit, slotScope, todayIso, normDate, prettyDate, countBooked, getAvailability, assertBookable, lockAndVerify, suggestDates };
+module.exports = { limitFor, isLimitedType, slotScope, todayIso, normDate, prettyDate, countBooked, getAvailability, assertBookable, lockAndVerify, suggestDates };

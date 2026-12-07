@@ -10,6 +10,7 @@ const MaintenanceForward = require("../models/maintenance.forward.model");
 const MaintenanceSlots = require("./maintenance.slots");
 const { normalizePhone, maskPhone } = require("../utils/phone");
 const { adminPage } = require("./links.service");
+const AppSettings = require("./app.settings.service");
 
 const STATUS_LABEL = { pending: "Pending", in_progress: "In progress", completed: "Completed" };
 
@@ -35,11 +36,13 @@ const requestSummaryLines = (r) => [
 ].filter(Boolean).join("\n");
 
 /** WhatsApp (then e-mail) every authorized admin about a maintenance event. Never throws. */
-const notifyAdminsAboutRequest = async (request, { title, intro, dedupSuffix }) => {
+const notifyAdminsAboutRequest = async (request, { title, intro, dedupSuffix, messageType = "maintenance_new" }) => {
     try {
         const admins = await getAuthorizedMaintenanceAdmins();
         await Promise.all(admins.map(async (a) => {
             try {
+                // Each admin can switch this message type off for his own number / e-mail (Settings -> Operations).
+                if (!(await AppSettings.isAdminMessageEnabled(a.id, messageType))) return;
                 await messagingService.sendMessage({
                     userId: a.id, userType: "admin", phone: a.phone, email: a.email, name: a.name,
                     type: "custom", title,
@@ -317,7 +320,7 @@ const completeRequestByTenant = async (requestId, tenantId) => {
             } catch (notifError) {
                 console.error("Failed to send tenant maintenance completion notification:", notifError);
             }
-            notifyAdminsAboutRequest(updatedRequest, { title: `Maintenance #${updatedRequest.id} completed`, intro: "The tenant marked this request as completed.", dedupSuffix: "done" });
+            notifyAdminsAboutRequest(updatedRequest, { title: `Maintenance #${updatedRequest.id} completed`, intro: "The tenant marked this request as completed.", dedupSuffix: "done", messageType: "maintenance_completed" });
             
             return updatedRequest;
         }

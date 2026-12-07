@@ -4,6 +4,7 @@ const TenantModel = require("../models/tenant.model");
 const BillModel = require("../models/bill.model");
 const { uploadFile, deleteFile } = require("./upload.service");
 const messagingService = require("./messaging.service");
+const AppSettings = require("./app.settings.service");
 const { sendWelcomeTenantEmail, sendEFRROExpiryTenantEmail, sendEFRROExpiryAdminEmail } = require("./mail.service");
 const NotificationEventManager = require("../utils/notification.events");
 const agreementService = require('./agreement.service');
@@ -885,6 +886,7 @@ const checkAndSendEFRROExpiryNotifications = async () => {
         if (superAdmins.length > 0) {
             for (const admin of superAdmins) {
                 try {
+                    if (!(await AppSettings.isAdminMessageEnabled(admin.id, "efrro_expiry"))) continue;
                     const names = expiringTenants.slice(0, 10).map(t => `• ${t.full_name} - ${t.days_until_expiry} day(s) left`).join("\n");
                     const more = expiringTenants.length > 10 ? `\n…and ${expiringTenants.length - 10} more` : "";
                     await messagingService.sendMessage({

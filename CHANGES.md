@@ -56,3 +56,9 @@
 - Dashboard "Add tenant" now loads PGs/rooms on first open.
 - New "Meter readings" page: history table, filters, CSV export, delete (selected / all shown).
 - DB changes apply automatically at server start (config/schema.bootstrap.js); optional manual copy: migrations/014_*.sql
+
+## Update - Dec 08, 2026
+- Maintenance: the per-day limit now applies ONLY to the "Cleaning" service (default 3). Electrician, Plumber, Carpenter, RO, AC, WiFi, C-Form, Check-out and Others have no limit. `MAINTENANCE_SLOT_LIMIT` in `.env` is no longer needed (used only as a fallback if the setting was never saved).
+- Super Admin: Settings -> "Operations & alerts" to change the Cleaning limit and to switch WhatsApp/SMS/e-mail alert types on or off for his own number (new maintenance request, maintenance completed, tenant stay ending, e-FRRO report). Login / password / OTP messages cannot be switched off. New API: GET /api/app-settings, PUT /api/app-settings/maintenance, PUT /api/app-settings/message-types. New table `admin_notification_prefs` (created automatically).
+- Receipts: the Booking Amount is never added to the Total (it is already part of the rent); it is credited to Received. Older receipts are recalculated once at start-up. PDF header: logo on the left, company name / GSTIN / PAN / address on the right (no phone). New icon for the Receipts menu.
+- Tenants table: gender and nationality are shown under the tenant's name.

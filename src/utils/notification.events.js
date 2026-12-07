@@ -1,5 +1,6 @@
 const NotificationService = require("../services/notification.service");
 const db = require("../config/db");
+const AppSettings = require("../services/app.settings.service");
 const { generateNotificationMessages } = NotificationService;
 const tenantNotificationService = require("../services/tenant.notification.service");
 const guestNotificationService = require("../services/guest.notification.service");
@@ -160,6 +161,7 @@ class NotificationEventManager {
                 } catch (e) { console.error('Tenant stay reminder failed on every channel:', tenant.id, e.message); }
 
                 for (const admin of admins) {
+                    if (!(await AppSettings.isAdminMessageEnabled(admin.id, 'tenant_stay_expiry'))) continue;
                     const adminMessage = `Tenant ${tenant.full_name}'s agreed stay at ${tenant.pg_name || 'Livinkey'} will end in one month (${endDate}). Contact the tenant regarding extension if required.`;
                     try {
                         await messagingService.sendMessage({

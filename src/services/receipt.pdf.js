@@ -17,7 +17,9 @@ const loadLogo = () => {
 
 const DEFAULTS = {
     title: "Rent Receipt",
-    address: "Near Happy Living PG, Lawgate, Phagwara, Punjab",
+    // One line per row. Line 1 = company name, line 2 = tagline. Shown on the RIGHT of the logo (no phone number).
+    address: "LIVINKEY\nA COMPLETE HOME\nGSTIN: 03AANFL4626N1ZZ\nPAN: AANFL4626N\nPlot No. 39 & 40, University View Estate,\nMaheru, Phagwara, District Kapurthala,\nPunjab \u2013 144401",
+    legacy_addresses: ["Near Happy Living PG, Lawgate, Phagwara, Punjab"],
     contact_line: "www.livinkey.com   |   livinkey@gmail.com   |   +91 98783 83497 ; +91 86998 84987",
     terms: ["Booking amount will not be refunded.", "Security money will not be adjusted in rent, It'll be refunded after check-out.", "30 days prior notice is required to vacate the room."],
     signatory_label: "Livinkey Signatory",
@@ -45,10 +47,17 @@ const isBookingItem = (it) => it && (it.key === "booking" || /^booking\s*amount/
 
 /**
  * Cleans up what the admin typed and works out the amounts.
- *   booking_received_earlier = true : the Booking Amount line is NOT part of the Total (it was paid before this
- *                                     receipt) and it is counted inside Received.
- *   booking_received_earlier = false: the Booking Amount is an ordinary line of the Total.
- *   received = money received besides an earlier booking amount (e.g. paid at check-in).
+ *
+ * RULE: the Booking Amount is NEVER part of the Total. It is already counted inside the rent, so it is only shown
+ * as a line for information. Because it was paid towards that rent, it IS credited to Received (otherwise the
+ * tenant would appear to owe it a second time):
+ *
+ *     Total    = sum of every line except Booking Amount
+ *     Received = money received now (the "Received" box) + Booking Amount
+ *     Balance  = Total - Received
+ *
+ * Special case - a receipt that only acknowledges a booking (no other charge): Total 0, Received = the booking,
+ * Balance 0.
  * Returns { items, total, received, received_extra, booking, balance }  (received = what the receipt shows).
  */
 const normalizeReceipt = (r = {}) => {
@@ -58,12 +67,13 @@ const normalizeReceipt = (r = {}) => {
         label: String(it?.label ?? "").trim().slice(0, 120),
         amount: it?.amount === "" || it?.amount === null || it?.amount === undefined || !Number.isFinite(Number(it.amount)) ? null : r2(Number(it.amount)),
     })).filter((it) => it.label || it.amount !== null);
-    const earlier = r.booking_received_earlier === true || r.booking_received_earlier === 1 || r.booking_received_earlier === "1" || r.booking_received_earlier === "true";
     const bookingAmt = r2(items.filter(isBookingItem).reduce((s, it) => s + (it.amount || 0), 0));
-    const total = r2(items.reduce((s, it) => s + ((earlier && isBookingItem(it)) ? 0 : (it.amount || 0)), 0));
+    const total = r2(items.reduce((s, it) => s + (isBookingItem(it) ? 0 : (it.amount || 0)), 0));
     const extra = r2(Number(r.received) || 0);
-    const received = r2(extra + (earlier ? bookingAmt : 0));
-    return { items, total, received, received_extra: extra, booking: bookingAmt, booking_received_earlier: earlier, balance: r2(total - received) };
+    const received = r2(extra + bookingAmt);
+    const bookingOnly = total === 0 && bookingAmt > 0;
+    // booking_received_earlier is kept (always true) only so older rows / apps that still read the flag keep working.
+    return { items, total, received, received_extra: extra, booking: bookingAmt, booking_received_earlier: true, balance: bookingOnly ? 0 : r2(total - received) };
 };
 
 const buildReceiptPdf = (receipt, settings = {}) => {
@@ -73,15 +83,27 @@ const buildReceiptPdf = (receipt, settings = {}) => {
     const set = { ...DEFAULTS, ...Object.fromEntries(Object.entries(settings || {}).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")) };
     const terms = (Array.isArray(receipt.terms) && receipt.terms.length ? receipt.terms : Array.isArray(set.terms) ? set.terms : String(set.terms || "").split(/\r?\n/)).map((t) => String(t).trim()).filter(Boolean);
 
-    // ---- header
+    // ---- header: title on top, LOGO on the left, company details (name, GSTIN, PAN, address - no phone) on the right
     pdf.text(receipt.title || set.title, L, 40, { size: 11, bold: true, align: "center", width: CW });
-    let y = 62;
+    let y = 66;
     const logo = loadLogo();
-    if (logo) { const d = pdf.image(logo, (595.28 - 170) / 2, y, 170); y += d.height + 8; } else y += 8;
-    pdf.text(receipt.address || set.address, L, y, { size: 10, bold: true, align: "center", width: CW });
-    y += 40;
+    const LOGO_W = 175, INFO_X = 285, INFO_W = R - INFO_X;
+    let rawAddress = String(receipt.address || set.address || "");
+    if ((DEFAULTS.legacy_addresses || []).includes(rawAddress.trim())) rawAddress = DEFAULTS.address; // old one-line address -> new company block
+    const infoLines = [];
+    rawAddress.split(/\r?\n/).map((t) => t.trim()).filter(Boolean).forEach((line, i) => {
+        const size = i === 0 ? 14 : i === 1 ? 9.5 : 10;
+        PdfDoc.wrap(line, INFO_W, size, i === 0).forEach((w) => infoLines.push({ text: w, size, bold: i === 0, gap: i === 1 ? 5 : 0 }));
+    });
+    const infoH = infoLines.reduce((h, l) => h + l.size * 1.3 + l.gap, 0);
+    const logoDims = logo ? { w: LOGO_W, h: Math.round(LOGO_W * (logo.h / logo.w)) } : { w: 0, h: 0 };
+    const hdrH = Math.max(infoH, logoDims.h);
+    if (logo) pdf.image(logo, L, y + (hdrH - logoDims.h) / 2, logoDims.w);
+    let iy = y + (hdrH - infoH) / 2;
+    infoLines.forEach((l) => { pdf.text(l.text, INFO_X, iy, { size: l.size, bold: l.bold }); iy += l.size * 1.3 + l.gap; });
+    y += hdrH + 22;
 
-    if (calc.items.length && calc.balance <= 0 && calc.total > 0) {
+    if (calc.items.length && calc.balance <= 0 && (calc.total > 0 || calc.booking > 0)) {
         pdf.rect(R - 70, 36, 70, 24, { stroke: "#2e7d32", lineWidth: 1.4 });
         pdf.text("PAID", R - 70, 41, { size: 13, bold: true, color: "#2e7d32", align: "center", width: 70 });
     }
@@ -127,7 +149,7 @@ const buildReceiptPdf = (receipt, settings = {}) => {
         if (i > 0) pdf.line(L, ry, R, ry, { lineWidth: 0.6 });
         pdf.text(calc.items.length ? String(i + 1) : "", L, ry + 4, { size: 11, align: "right", width: cols[0] - 3 });
         pdf.text(it.label, x1 + 3, ry + 4, { size: 11 });
-        if (calc.booking_received_earlier && isBookingItem(it)) pdf.text("(received earlier)", x1, ry + 6, { size: 8, italic: true, color: "#666666", align: "right", width: cols[1] - 6 });
+        if (isBookingItem(it)) pdf.text("(included in rent)", x1, ry + 6, { size: 8, italic: true, color: "#666666", align: "right", width: cols[1] - 6 });
         pdf.text(it.amount === null ? "" : money(it.amount), x2, ry + 4, { size: 11, align: "center", width: cols[2] });
         ry += rowH;
     });

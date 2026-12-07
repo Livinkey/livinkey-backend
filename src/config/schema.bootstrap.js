@@ -346,6 +346,17 @@ async function ensureSchema() {
         await addColumnIfMissing(conn, "admins", "password_changed_at", "password_changed_at DATETIME NULL").catch(() => {});
         await addColumnIfMissing(conn, "maintenance_requests", "completion_reminder_at", "completion_reminder_at DATETIME NULL").catch(() => {});
 
+        // Per-admin switches for WhatsApp/SMS/e-mail alerts (Settings -> Operations). Missing row = ON.
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS admin_notification_prefs (
+                admin_id INT NOT NULL,
+                notif_type VARCHAR(50) NOT NULL,
+                enabled TINYINT(1) NOT NULL DEFAULT 1,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (admin_id, notif_type)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `).catch(e => console.error("admin_notification_prefs:", e.message));
+
         console.log("✅ Admin console schema ready");
     } catch (error) {
         console.error("❌ Admin console schema setup failed:", error.message);
