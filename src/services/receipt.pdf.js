@@ -29,7 +29,12 @@ const DEFAULTS = {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const isoParts = (v) => {
     if (!v) return null;
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v instanceof Date ? v.toISOString() : String(v));
+    // A JS Date (MySQL DATE column) is built in the server's local time, so read its LOCAL parts - toISOString() would shift the day.
+    if (v instanceof Date) {
+        if (Number.isNaN(v.getTime())) return null;
+        return { y: String(v.getFullYear()), m: v.getMonth() + 1, d: String(v.getDate()).padStart(2, "0") };
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
     return m ? { y: m[1], m: Number(m[2]), d: m[3] } : null;
 };
 /** 01-12-26 */
@@ -100,7 +105,7 @@ const buildReceiptPdf = (receipt, settings = {}) => {
     const hdrH = Math.max(infoH, logoDims.h);
     if (logo) pdf.image(logo, L, y + (hdrH - logoDims.h) / 2, logoDims.w);
     let iy = y + (hdrH - infoH) / 2;
-    infoLines.forEach((l) => { pdf.text(l.text, INFO_X, iy, { size: l.size, bold: l.bold }); iy += l.size * 1.3 + l.gap; });
+    infoLines.forEach((l) => { pdf.text(l.text, INFO_X, iy, { size: l.size, bold: l.bold, align: "right", width: INFO_W }); iy += l.size * 1.3 + l.gap; });
     y += hdrH + 22;
 
     if (calc.items.length && calc.balance <= 0 && (calc.total > 0 || calc.booking > 0)) {

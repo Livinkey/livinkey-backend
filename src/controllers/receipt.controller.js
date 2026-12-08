@@ -10,7 +10,18 @@ const { API_URL } = require("../utils/links");
 
 const ok = (res, data, extra = {}) => res.json({ success: true, data, ...extra });
 const fail = (res, status, message, code) => res.status(status).json({ success: false, message, ...(code ? { code } : {}) });
-const isoDate = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || "")); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; };
+const isoDate = (v) => {
+    if (!v) return null;
+    // MySQL DATE columns arrive as JS Dates (server-local midnight): use local parts, never toISOString (it shifts the day).
+    if (v instanceof Date) {
+        if (Number.isNaN(v.getTime())) return null;
+        return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
+    if (!m) return null;
+    const mo = Number(m[2]), d = Number(m[3]);
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${m[1]}-${m[2]}-${m[3]}` : null;
+};
 const clean = (v, n) => { const s = String(v ?? "").trim(); return s ? s.slice(0, n) : null; };
 const todayIso = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.APP_TIMEZONE || "Asia/Kolkata" }).format(new Date());
 
