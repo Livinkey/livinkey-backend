@@ -838,88 +838,133 @@ const getArchiveStats = async () => {
 };
 
 
-const checkAndSendEFRROExpiryNotifications = async () => {
+/**
+ * Daily e-FRRO job (9:00 AM).
+ *   - Tenants: WhatsApp -> SMS -> e-mail (+ in-app / push). Inside the 30-day window, on the expiry day AND after
+ *     the e-FRRO has expired (daily for 7 days, then weekly) - see utils/efrro.js for the exact rules.
+ *   - Super admins: ONE summary (expired first) over WhatsApp -> SMS -> e-mail.
+ * Only ACTIVE international tenants are considered.
+ *
+ * @param {{dryRun?: boolean}} opts dryRun = work out who WOULD be messaged and send nothing.
+ */
+const checkAndSendEFRROExpiryNotifications = async ({ dryRun = false } = {}) => {
+    const rules = require("../utils/efrro");
     try {
-        
-        const expiringTenants = await TenantModel.getTenantsWithExpiringEFRRO();
-        
-        if (expiringTenants.length === 0) {
-            return { sent: 0, message: "No tenants with e-FRRO expiring soon." };
-        }
+        const all = await TenantModel.getTenantsWithExpiringEFRRO(); // expired + today + next 30 days
+        const expired = all.filter((t) => Number(t.days_until_expiry) < 0);
+        const expiring = all.filter((t) => Number(t.days_until_expiry) >= 0);
 
-        
-        let tenantEmailsSent = 0;
-        let tenantEmailErrors = 0;
-        
-        for (const tenant of expiringTenants) {
+        const result = {
+            dryRun,
+            sent: 0,
+            totalTenants: all.length,
+            expiredCount: expired.length,
+            expiringCount: expiring.length,
+            tenantEmailsSent: 0, // kept for older callers: tenants whose reminder was delivered on ANY channel
+            tenantEmailErrors: 0,
+            adminEmailsSent: 0,
+            adminEmailErrors: 0,
+            skippedDuplicates: 0,
+            skippedNotDueToday: 0,
+            byChannel: { whatsapp: 0, sms: 0, email: 0 },
+            failures: [],
+            tenantDetails: all.map((t) => ({
+                name: t.full_name,
+                email: t.email,
+                daysUntilExpiry: Number(t.days_until_expiry),
+                status: Number(t.days_until_expiry) < 0 ? "expired" : Number(t.days_until_expiry) === 0 ? "expires_today" : "expiring",
+                expiryDate: t.efrro_till,
+                remindToday: rules.shouldRemindTenant(t.days_until_expiry),
+            })),
+            message: all.length === 0 ? "No tenants with an expired or expiring e-FRRO." : undefined,
+        };
+        if (all.length === 0) return result;
+
+        const day = rules.todayKey();
+
+        // ---------------- tenants ----------------
+        for (const tenant of all) {
+            const days = Number(tenant.days_until_expiry);
+            if (!rules.shouldRemindTenant(days)) { result.skippedNotDueToday++; continue; }
+            if (dryRun) { result.tenantEmailsSent++; continue; }
+
             try {
-                await messagingService.sendMessage({
+                const r = await messagingService.sendMessage({
                     userId: tenant.id,
                     userType: "tenant",
                     phone: tenant.phone,
                     email: tenant.email,
                     name: tenant.full_name,
                     type: "efrro",
-                    templateData: { daysLeft: tenant.days_until_expiry },
+                    templateData: { daysLeft: days },
                     link: { target: "documents", params: { title: "e-FRRO renewal", subtitle: "Open your documents" } },
-                    dedupKey: `efrro:${tenant.id}:${new Date().toISOString().slice(0, 10)}`, dedupWindowSec: 20 * 3600,
+                    dedupKey: `efrro:${tenant.id}:${day}`, dedupWindowSec: 20 * 3600,
                     richEmail: () => sendEFRROExpiryTenantEmail(tenant.email, tenant.full_name, tenant),
                 });
-                tenantEmailsSent++;
+                if (r?.skippedDuplicate) result.skippedDuplicates++;
+                else {
+                    result.tenantEmailsSent++;
+                    if (r?.channel && result.byChannel[r.channel] !== undefined) result.byChannel[r.channel]++;
+                }
             } catch (error) {
-                tenantEmailErrors++;
-                console.error(`Failed to send e-FRRO expiry email to ${tenant.full_name}:`, error.message);
+                result.tenantEmailErrors++;
+                result.failures.push({ who: tenant.full_name, kind: "tenant", error: error.message });
+                console.error(`Failed to send e-FRRO reminder to ${tenant.full_name}:`, error.message);
             }
 
-            // NEW: Push in-app notification to the tenant as well
+            // In-app notification (+ push), at most once a day per tenant even if the job is triggered manually twice
             try {
-                await NotificationEventManager.onTenantEFRROExpiry(tenant, tenant.days_until_expiry);
+                const [already] = await db.execute(
+                    `SELECT id FROM tenant_notifications WHERE tenant_id = ? AND type = 'efrro_expiry' AND created_at >= CURDATE() LIMIT 1`,
+                    [tenant.id]
+                );
+                if (!already.length) await NotificationEventManager.onTenantEFRROExpiry(tenant, days);
             } catch (notifError) {
                 console.error(`Failed to send e-FRRO app notification to ${tenant.full_name}:`, notifError.message);
             }
         }
 
+        // ---------------- super admins: one summary ----------------
         const superAdmins = await TenantModel.getSuperAdmins();
-        let adminEmailsSent = 0;
-        let adminEmailErrors = 0;
-
         if (superAdmins.length > 0) {
+            const line = (t) => `• ${t.full_name} - ${rules.shortLabel(t.days_until_expiry)}`;
+            const part = (list, max) => list.slice(0, max).map(line).join("\n") + (list.length > max ? `\n…and ${list.length - max} more` : "");
+            const sections = [];
+            if (expired.length) sections.push(`EXPIRED (${expired.length}):\n${part(expired, 6)}`); // list is already ordered most overdue first
+            if (expiring.length) sections.push(`EXPIRING SOON (${expiring.length}):\n${part(expiring, 6)}`);
+            const headline = [
+                expired.length ? `${expired.length} tenant(s) have an EXPIRED e-FRRO` : "",
+                expiring.length ? `${expiring.length} expiring within 30 days` : "",
+            ].filter(Boolean).join(", ");
+            const body = `${headline}.\n${sections.join("\n")}`;
+
             for (const admin of superAdmins) {
                 try {
                     if (!(await AppSettings.isAdminMessageEnabled(admin.id, "efrro_expiry"))) continue;
-                    const names = expiringTenants.slice(0, 10).map(t => `• ${t.full_name} - ${t.days_until_expiry} day(s) left`).join("\n");
-                    const more = expiringTenants.length > 10 ? `\n…and ${expiringTenants.length - 10} more` : "";
-                    await messagingService.sendMessage({
+                    if (dryRun) { result.adminEmailsSent++; continue; }
+                    const r = await messagingService.sendMessage({
                         userId: admin.id, userType: "admin", phone: admin.phone, email: admin.email, name: admin.full_name,
-                        type: "custom", title: "e-FRRO expiry report",
-                        body: `${expiringTenants.length} tenant(s) have an e-FRRO expiring soon:\n${names}${more}`,
-                        link: { url: require("../utils/links").adminPage("tenants"), label: "Open tenants" },
-                        dedupKey: `efrro-admin:${admin.id}:${new Date().toISOString().slice(0, 10)}`, dedupWindowSec: 20 * 3600,
-                        richEmail: () => sendEFRROExpiryAdminEmail(admin.email, admin.full_name, expiringTenants),
+                        type: "custom", title: expired.length ? "e-FRRO expiry report - action needed" : "e-FRRO expiry report",
+                        body,
+                        link: { url: require("./links.service").adminPage("tenants"), label: "Open tenants" },
+                        dedupKey: `efrro-admin:${admin.id}:${day}`, dedupWindowSec: 20 * 3600,
+                        richEmail: () => sendEFRROExpiryAdminEmail(admin.email, admin.full_name, all),
                     });
-                    adminEmailsSent++;
+                    if (r?.skippedDuplicate) result.skippedDuplicates++;
+                    else {
+                        result.adminEmailsSent++;
+                        if (r?.channel && result.byChannel[r.channel] !== undefined) result.byChannel[r.channel]++;
+                    }
                 } catch (error) {
-                    adminEmailErrors++;
+                    result.adminEmailErrors++;
+                    result.failures.push({ who: admin.full_name, kind: "admin", error: error.message });
                     console.error(`Failed to send e-FRRO expiry report to super admin ${admin.full_name}:`, error.message);
                 }
             }
         }
 
-        return {
-            sent: tenantEmailsSent + adminEmailsSent,
-            tenantEmailsSent,
-            tenantEmailErrors,
-            adminEmailsSent,
-            adminEmailErrors,
-            totalTenants: expiringTenants.length,
-            tenantDetails: expiringTenants.map(t => ({
-                name: t.full_name,
-                email: t.email,
-                daysUntilExpiry: t.days_until_expiry,
-                expiryDate: t.efrro_till
-            }))
-        };
-
+        result.sent = result.tenantEmailsSent + result.adminEmailsSent;
+        return result;
     } catch (error) {
         console.error("Error in checkAndSendEFRROExpiryNotifications:", error);
         throw error;

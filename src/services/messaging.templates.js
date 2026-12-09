@@ -14,6 +14,8 @@
  * (that only works inside WhatsApp's 24-hour window – outside it WhatsApp will not deliver it).
  */
 
+const efrro = require("../utils/efrro");
+
 const BRAND = "Livinkey";
 
 const firstName = (name) => String(name || "").trim().split(/\s+/)[0] || "there";
@@ -127,14 +129,29 @@ const compose = (type, data = {}, { name = "there" } = {}) => {
 
         case "efrro": {
             const days = data.daysLeft ?? data.days_until_expiry;
-            const when = Number(days) <= 0 ? "has expired" : `expires in ${days} day${Number(days) === 1 ? "" : "s"}`;
+            const d = Number(days);
+            const gone = Number.isFinite(d) && d <= 0; // today or already expired
+            const when = efrro.when(days);
+            const overdue = Number.isFinite(d) && d < 0 ? -d : 0;
+            const waText = gone
+                ? `*e-FRRO ${d < 0 ? "expired" : "expires today"} · ${BRAND}*\n\nHello ${hi}, your e-FRRO registration ${when}.\n\nPlease renew it immediately to stay compliant. Contact the ${BRAND} team right away if you need help.`
+                : `*e-FRRO reminder · ${BRAND}*\n\nHello ${hi}, your e-FRRO registration ${when}.\n\nPlease renew it as soon as possible to stay compliant. Contact the ${BRAND} team if you need help.`;
+            const plain = `Your e-FRRO registration ${when}. Please renew it ${gone ? "immediately" : "as soon as possible"} to stay compliant.`;
+            // "expires in {{2}} days" templates cannot say "expired 3 days ago", so for today / expired:
+            //   1) BIGTOS_EFRRO_EXPIRED_TEMPLATE ({{1}} name, {{2}} days overdue)  2) the approved custom template  3) free text
+            const template = gone
+                ? {
+                    envKey: "BIGTOS_EFRRO_EXPIRED_TEMPLATE",
+                    variables: { 1: tplVar(name), 2: tplVar(String(overdue)) },
+                    alternatives: [
+                        { envKey: "BIGTOS_CUSTOM_TEMPLATE", variables: { 1: tplVar(d < 0 ? "e-FRRO expired" : "e-FRRO expires today", 200), 2: tplVar(`Hello ${hi}, ${plain}`) } },
+                    ],
+                }
+                : { envKey: "BIGTOS_EFRRO_TEMPLATE", variables: { 1: tplVar(name), 2: tplVar(days) } };
             return {
-                whatsapp: {
-                    text: `*e-FRRO reminder · ${BRAND}*\n\nHello ${hi}, your e-FRRO registration ${when}.\n\nPlease renew it as soon as possible to stay compliant. Contact the ${BRAND} team if you need help.`,
-                    template: { envKey: "BIGTOS_EFRRO_TEMPLATE", variables: { 1: tplVar(name), 2: tplVar(days) } },
-                },
-                sms: `${BRAND}: Hello ${hi}, your e-FRRO ${when}. Please renew it soon. Contact ${BRAND} if you need help.`,
-                email: { title: "e-FRRO reminder", text: `Your e-FRRO registration ${when}. Please renew it as soon as possible.` },
+                whatsapp: { text: waText, template },
+                sms: `${BRAND}: Hello ${hi}, your e-FRRO ${when}. Please renew it ${gone ? "immediately" : "soon"}. Contact ${BRAND} if you need help.`,
+                email: { title: gone ? "e-FRRO expired" : "e-FRRO reminder", text: plain },
                 preview: `e-FRRO ${when}`,
             };
         }

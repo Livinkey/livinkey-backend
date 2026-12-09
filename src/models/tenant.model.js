@@ -1043,6 +1043,11 @@ const checkRoomAvailability = async (roomId, additionalOccupants = 1) => {
     }
 };
 
+/**
+ * Active international tenants whose e-FRRO needs attention: expiring within 30 days, expiring TODAY,
+ * or ALREADY EXPIRED (days_until_expiry is then negative). Checked-out / archived / inactive tenants
+ * are left out - they must not be reminded about a document they no longer need.
+ */
 const getTenantsWithExpiringEFRRO = async () => {
     const [rows] = await db.execute(
         `
@@ -1068,12 +1073,12 @@ const getTenantsWithExpiringEFRRO = async () => {
         LEFT JOIN rooms r ON td.room_id = r.id
         WHERE 
             t.role = 'tenant'
+            AND t.status = 'active'
+            AND (t.is_active = 1 OR t.is_active IS NULL)
             AND td.residency = 'international'
             AND td.efrro_till IS NOT NULL
-            AND td.efrro_till != ''
-            AND td.efrro_till > CURDATE()
             AND DATEDIFF(td.efrro_till, CURDATE()) <= 30
-        ORDER BY td.efrro_till ASC
+        ORDER BY td.efrro_till ASC, t.full_name ASC
         `,
         []
     );
@@ -1086,9 +1091,11 @@ const getSuperAdmins = async () => {
         SELECT 
             id,
             name as full_name,
-            email
+            email,
+            phone
         FROM admins
         WHERE role = 'super_admin'
+          AND (is_active = 1 OR is_active IS NULL)
         `
     );
     return rows;

@@ -77,34 +77,46 @@ async function startServer() {
         });
         console.log('📅 Delayed payment processor scheduled to run daily at midnight');
 
-        // Cron job 2: Run every day at 9:00 AM to check e-FRRO expiries
-        cron.schedule('0 9 * * *', async () => {
-            console.log('🔄 Checking e-FRRO expiries...');
+        // e-FRRO jobs run in the BUSINESS time zone (APP_TIMEZONE, default India) - not the server's (often UTC).
+        const EFRRO_TZ = { timezone: process.env.APP_TIMEZONE || 'Asia/Kolkata' };
+
+        const runEfrroTenantJob = async (label = '') => {
+            console.log(`🔄 Checking e-FRRO expiries${label}...`);
             try {
                 const result = await tenantService.checkAndSendEFRROExpiryNotifications();
-                console.log(`✅ e-FRRO expiry check completed: ${result.sent} emails sent`);
-                if (result.totalTenants > 0) {
-                    console.log(`   📊 ${result.totalTenants} tenant(s) with expiring e-FRRO`);
-                    console.log(`   📧 ${result.tenantEmailsSent} tenant emails sent`);
-                    console.log(`   👤 ${result.adminEmailsSent} admin emails sent`);
-                }
+                console.log(`✅ e-FRRO check done: ${result.expiredCount || 0} expired, ${result.expiringCount || 0} expiring (30 days)`);
+                console.log(`   👤 tenants reminded: ${result.tenantEmailsSent} (failed ${result.tenantEmailErrors}) · admins reported: ${result.adminEmailsSent} (failed ${result.adminEmailErrors})`);
+                console.log(`   📨 by channel: WhatsApp ${result.byChannel?.whatsapp || 0}, SMS ${result.byChannel?.sms || 0}, e-mail ${result.byChannel?.email || 0} · duplicates skipped ${result.skippedDuplicates || 0}`);
+                (result.failures || []).forEach((f) => console.error(`   ❌ ${f.kind} ${f.who}: ${f.error}`));
             } catch (error) {
                 console.error('❌ Error checking e-FRRO expiries:', error);
             }
-        });
-        console.log('📅 e-FRRO expiry checker scheduled to run daily at 9:00 AM');
-
-        // Cron job 3: Check e-FRRO expiry notifications (daily at 10:00 AM)
-        cron.schedule('0 10 * * *', async () => {
-            console.log('🔄 Checking e-FRRO expiry notifications...');
+        };
+        const runEfrroAdminInAppJob = async (label = '') => {
+            console.log(`🔄 Checking e-FRRO expiry notifications${label}...`);
             try {
                 const count = await NotificationEventManager.checkEFRROExpiry();
-                console.log(`✅ Sent ${count} e-FRRO expiry notification(s)`);
+                console.log(`✅ Sent ${count} e-FRRO expiry notification(s) to admins`);
             } catch (error) {
                 console.error('❌ Error checking e-FRRO expiry:', error);
             }
-        });
-        console.log('📅 e-FRRO notification scheduler running daily at 10:00 AM');
+        };
+
+        // Cron job 2: every day at 9:00 AM - reminders to tenants + summary to super admins (expiring AND expired)
+        cron.schedule('0 9 * * *', () => runEfrroTenantJob(), EFRRO_TZ);
+        console.log(`📅 e-FRRO expiry checker scheduled daily at 9:00 AM (${EFRRO_TZ.timezone})`);
+
+        // Cron job 3: every day at 10:00 AM - in-app notifications for admins
+        cron.schedule('0 10 * * *', () => runEfrroAdminInAppJob(), EFRRO_TZ);
+        console.log(`📅 e-FRRO notification scheduler running daily at 10:00 AM (${EFRRO_TZ.timezone})`);
+
+        // Catch-up: a restart / deploy / sleeping host can swallow the 9:00 or 10:00 run. If the server comes up later
+        // in the day, run what was missed once. Both jobs are de-duplicated, so a normal day is never sent twice.
+        setTimeout(async () => {
+            const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: EFRRO_TZ.timezone }).format(new Date()));
+            if (hour >= 9 && hour < 21) await runEfrroTenantJob(' (catch-up after start)');
+            if (hour >= 10 && hour < 21) await runEfrroAdminInAppJob(' (catch-up after start)');
+        }, 2 * 60 * 1000).unref();
 
         // Cron job 4: Check overdue payment notifications (daily at 11:00 AM)
         cron.schedule('0 11 * * *', async () => {

@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const efrroRules = require('../utils/efrro');
 const NotificationModel = require("../models/notification.model");
 const AdminModel = require("../models/admin.model");
 
@@ -349,12 +350,15 @@ const deleteNotification = async (notificationId, adminId) => {
  */
 const generateNotificationMessages = {
     // Tenant events
-    tenantEFRROExpiry: (tenant, days) => ({
-        title: 'e-FRRO Expiring Soon',
-        message: `${tenant.full_name}'s e-FRRO is expiring in ${days} day${days > 1 ? 's' : ''}`,
-        entity_id: tenant.id,
-        entity_type: 'tenant'
-    }),
+    tenantEFRROExpiry: (tenant, days) => {
+        const d = Number(days);
+        return {
+            title: d < 0 ? 'e-FRRO Expired' : d === 0 ? 'e-FRRO Expires Today' : 'e-FRRO Expiring Soon',
+            message: `${tenant.full_name}'s e-FRRO ${efrroRules.when(d)}`,
+            entity_id: tenant.id,
+            entity_type: 'tenant'
+        };
+    },
     
     tenantPaymentDue: (tenant, days) => ({
         title: 'Payment Overdue',

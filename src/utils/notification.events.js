@@ -1,5 +1,6 @@
 const NotificationService = require("../services/notification.service");
 const db = require("../config/db");
+const efrroRules = require('./efrro');
 const AppSettings = require("../services/app.settings.service");
 const { generateNotificationMessages } = NotificationService;
 const tenantNotificationService = require("../services/tenant.notification.service");
@@ -16,10 +17,8 @@ class NotificationEventManager {
      */
     static async checkEFRROExpiry() {
         try {
-            const connection = await db.getConnection();
-            
-            // Get tenants with e-FRRO expiring in 7, 14, or 30 days
-            const [tenants] = await connection.execute(
+            // Active international tenants that are inside the 30-day window, expire today, or ALREADY expired.
+            const [tenants] = await db.execute(
                 `
                 SELECT 
                     t.id,
@@ -31,33 +30,44 @@ class NotificationEventManager {
                 JOIN tenant_details td ON t.id = td.tenant_id
                 WHERE 
                     t.role = 'tenant'
+                    AND t.status = 'active'
+                    AND (t.is_active = 1 OR t.is_active IS NULL)
                     AND td.residency = 'international'
                     AND td.efrro_till IS NOT NULL
-                    AND td.efrro_till != ''
-                    AND td.efrro_till > CURDATE()
-                    AND DATEDIFF(td.efrro_till, CURDATE()) IN (7, 14, 30)
+                    AND DATEDIFF(td.efrro_till, CURDATE()) <= 30
                 `
             );
-            connection.release();
 
+            let sent = 0;
             for (const tenant of tenants) {
-                const messageData = generateNotificationMessages.tenantEFRROExpiry(
-                    tenant,
-                    tenant.days_until_expiry
-                );
+                const days = Number(tenant.days_until_expiry);
+                if (!efrroRules.shouldNotifyAdminInApp(days)) continue;
 
-                await NotificationService.sendNotificationToAllAdmins(
-                    'TENANT_EFRRO_EXPIRY',
-                    {
-                        ...messageData,
-                        entity_id: tenant.id,
-                        entity_type: 'tenant',
-                        link: `/tenants/${tenant.id}`
-                    }
-                );
+                try {
+                    // once a day per tenant, even if the job runs twice (restart catch-up / manual run)
+                    const [already] = await db.execute(
+                        `SELECT id FROM admin_notifications WHERE type = 'tenant_efrro_expiry' AND entity_type = 'tenant' AND entity_id = ? AND created_at >= CURDATE() LIMIT 1`,
+                        [tenant.id]
+                    );
+                    if (already.length) continue;
+
+                    const messageData = generateNotificationMessages.tenantEFRROExpiry(tenant, days);
+                    await NotificationService.sendNotificationToAllAdmins(
+                        'TENANT_EFRRO_EXPIRY',
+                        {
+                            ...messageData,
+                            entity_id: tenant.id,
+                            entity_type: 'tenant',
+                            link: `/tenants/${tenant.id}`
+                        }
+                    );
+                    sent++;
+                } catch (err) {
+                    console.error(`e-FRRO admin notification failed for tenant ${tenant.id}:`, err.message);
+                }
             }
 
-            return tenants.length;
+            return sent;
         } catch (error) {
             console.error('Error checking e-FRRO expiry:', error);
             return 0;

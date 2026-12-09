@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const efrroRules = require('../utils/efrro');
 const TenantNotificationModel = require("../models/tenant.notification.model");
 const TenantModel = require("../models/tenant.model");
 const firebase = require("../config/firebase");
@@ -392,11 +393,28 @@ const generateTenantNotificationMessages = {
         entity_type: 'document'
     }),
     
-    efrroExpiry: (days) => ({
-        title: 'e-FRRO Expiry Alert',
-        message: `Your e-FRRO expires in ${days} days. Please renew immediately.`,
-        entity_type: 'document'
-    }),
+    efrroExpiry: (days) => {
+        const d = Number(days);
+        if (Number.isFinite(d) && d < 0) {
+            return {
+                title: 'e-FRRO Expired',
+                message: `Your e-FRRO ${efrroRules.when(d)}. Please renew it immediately and contact the Livinkey team.`,
+                entity_type: 'document'
+            };
+        }
+        if (Number.isFinite(d) && d === 0) {
+            return {
+                title: 'e-FRRO Expires Today',
+                message: 'Your e-FRRO expires today. Please renew it immediately.',
+                entity_type: 'document'
+            };
+        }
+        return {
+            title: 'e-FRRO Expiry Alert',
+            message: `Your e-FRRO ${efrroRules.when(d)}. Please renew immediately.`,
+            entity_type: 'document'
+        };
+    },
     
     paymentReminder: (days) => ({
         title: 'Payment Reminder',

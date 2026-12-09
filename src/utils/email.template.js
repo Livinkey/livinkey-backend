@@ -581,16 +581,22 @@ const buildCustomMessageContent = (adminName, message, pgName, roomNumber, total
  * @returns {string} - e-FRRO expiry HTML content
  */
 const buildEFRROExpiryContent = (tenantData, daysUntilExpiry, urgencyColor) => {
-    const expiryDate = new Date(tenantData.efrro_till).toLocaleDateString('en-IN', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric'
-    });
+    const efrroRules = require('./efrro');
+    const days = Number(daysUntilExpiry);
+    const expired = days < 0;
+    const expiryDate = tenantData.efrro_till
+        ? new Date(tenantData.efrro_till).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+        : 'N/A';
+    const headline = expired
+        ? `Your e-FRRO ${efrroRules.when(days)} (on ${efrroRules.esc(expiryDate)}).`
+        : `Your e-FRRO ${efrroRules.when(days)}.`;
+    const remainingLabel = expired ? 'Days Overdue' : 'Days Remaining';
+    const remainingValue = expired ? `${-days} day${-days === 1 ? '' : 's'}` : `${days} day${days === 1 ? '' : 's'}`;
 
     return `
     <tr>
         <td style="color: #4a5568; font-size: 16px; line-height: 1.6; text-align: center; padding-bottom: 10px;">
-            <strong style="color: ${urgencyColor};">Your e-FRRO is expiring in ${daysUntilExpiry} day${daysUntilExpiry > 1 ? 's' : ''}.</strong>
+            <strong style="color: ${urgencyColor};">${headline}</strong>
         </td>
     </tr>
     <tr>
@@ -603,11 +609,11 @@ const buildEFRROExpiryContent = (tenantData, daysUntilExpiry, urgencyColor) => {
                             <table width="100%" style="border-collapse: collapse;">
                                 <tr>
                                     <td style="padding: 6px 0; color: #4a5568;">PG</td>
-                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">${tenantData.pg_name || 'N/A'}</td>
+                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">${efrroRules.esc(tenantData.pg_name || 'N/A')}</td>
                                 </tr>
                                 <tr>
                                     <td style="padding: 6px 0; color: #4a5568;">Room</td>
-                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">${tenantData.room_number || 'N/A'}</td>
+                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">${efrroRules.esc(tenantData.room_number || 'N/A')}</td>
                                 </tr>
                                 <tr>
                                     <td style="padding: 6px 0; color: #4a5568;">Valid From</td>
@@ -618,8 +624,8 @@ const buildEFRROExpiryContent = (tenantData, daysUntilExpiry, urgencyColor) => {
                                     <td style="padding: 6px 0; text-align: right; font-weight: 600; color: ${urgencyColor};">${expiryDate}</td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 6px 0; color: #4a5568;">Days Remaining</td>
-                                    <td style="padding: 6px 0; text-align: right; font-weight: 700; color: ${urgencyColor}; font-size: 18px;">${daysUntilExpiry} days</td>
+                                    <td style="padding: 6px 0; color: #4a5568;">${remainingLabel}</td>
+                                    <td style="padding: 6px 0; text-align: right; font-weight: 700; color: ${urgencyColor}; font-size: 18px;">${remainingValue}</td>
                                 </tr>
                             </table>
                         </div>

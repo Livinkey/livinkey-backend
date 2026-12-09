@@ -585,26 +585,35 @@ const sendPaymentLinkEmail = async (email, tenantName, billData, paymentOptions,
 
 // ============ E-FRRO EXPIRY TENANT EMAIL ============
 const sendEFRROExpiryTenantEmail = async (email, tenantName, tenantData) => {
-    const daysUntilExpiry = tenantData.days_until_expiry;
+    const efrroRules = require('../utils/efrro');
+    const days = Number(tenantData.days_until_expiry);
+    const expired = days < 0;
+    const today = days === 0;
+
     let urgencyColor = '#e67e22';
     let urgencyLevel = '⚠️';
-    
-    if (daysUntilExpiry <= 7) {
+    if (expired || today || days <= 7) {
         urgencyColor = '#e74c3c';
-        urgencyLevel = '🚨 URGENT';
-    } else if (daysUntilExpiry <= 14) {
+        urgencyLevel = expired ? '🚨 EXPIRED' : '🚨 URGENT';
+    } else if (days <= 14) {
         urgencyColor = '#e67e22';
         urgencyLevel = '🔴 Soon';
     }
 
-    const content = buildEFRROExpiryContent(tenantData, daysUntilExpiry, urgencyColor);
-    
+    const subject = expired
+        ? `🚨 Your e-FRRO has expired (${efrroRules.when(days)})`
+        : today
+            ? '🚨 Your e-FRRO expires today'
+            : `⚠️ e-FRRO Expiry Alert - ${days} day${days === 1 ? '' : 's'} remaining`;
+
+    const content = buildEFRROExpiryContent(tenantData, days, urgencyColor);
+
     const html = buildEmailTemplate({
-        title: `⚠️ e-FRRO Expiry Alert - ${daysUntilExpiry} days remaining`,
+        title: subject,
         content: `
         <tr>
             <td style="color: #000000; font-size: 24px; font-weight: 600; padding-bottom: 8px; text-align: center;">
-                Hello ${tenantName}!
+                Hello ${efrroRules.esc(tenantName)}!
             </td>
         </tr>
         ${content}
@@ -612,7 +621,9 @@ const sendEFRROExpiryTenantEmail = async (email, tenantName, tenantData) => {
         headerIcon: urgencyLevel,
         headerLabel: 'Livinkey',
         headerColor: urgencyColor,
-        alertMessage: 'Please renew your e-FRRO before the expiry date to avoid any legal complications. Contact the Livinkey admin for assistance with the renewal process.',
+        alertMessage: expired
+            ? 'Your e-FRRO has expired. Please renew it immediately to avoid legal complications, and contact the Livinkey admin for help with the renewal process.'
+            : 'Please renew your e-FRRO before the expiry date to avoid any legal complications. Contact the Livinkey admin for assistance with the renewal process.',
         alertColor: urgencyColor,
         footerText: 'This is an automated message, please do not reply.'
     });
@@ -620,52 +631,57 @@ const sendEFRROExpiryTenantEmail = async (email, tenantName, tenantData) => {
     await transporter.sendMail({
         from: `"Livinkey" <${process.env.EMAIL_USER}>`,
         to: email,
-        subject: `⚠️ e-FRRO Expiry Alert - ${daysUntilExpiry} days remaining`,
+        subject,
         html
     });
 };
 
 // ============ E-FRRO EXPIRY ADMIN EMAIL ============
-const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, expiringTenants) => {
+// `tenants` = every active international tenant that is expired, expires today or expires within 30 days.
+const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, tenants) => {
+    const efrroRules = require('../utils/efrro');
+    const list = [...tenants].sort((a, b) => Number(a.days_until_expiry) - Number(b.days_until_expiry));
+    const expiredCount = list.filter((t) => Number(t.days_until_expiry) < 0).length;
+    const soonCount = list.length - expiredCount;
+
+    const styleFor = (days) => {
+        if (days < 0) return { color: '#b91c1c', badge: '⛔ EXPIRED' };
+        if (days <= 7) return { color: '#e74c3c', badge: '🚨 URGENT' };
+        if (days <= 14) return { color: '#e67e22', badge: '🔴 Soon' };
+        return { color: '#92C24A', badge: '🟡 Upcoming' };
+    };
+
     let tenantRows = '';
-    expiringTenants.forEach((tenant, index) => {
-        const days = tenant.days_until_expiry;
-        let urgencyColor = '#e67e22';
-        let urgencyBadge = '⚠️';
-        if (days <= 7) {
-            urgencyColor = '#e74c3c';
-            urgencyBadge = '🚨 URGENT';
-        } else if (days <= 14) {
-            urgencyColor = '#e67e22';
-            urgencyBadge = '🔴 Soon';
-        } else {
-            urgencyColor = '#92C24A';
-            urgencyBadge = '🟡 Upcoming';
-        }
-        
+    list.forEach((tenant, index) => {
+        const days = Number(tenant.days_until_expiry);
+        const { color, badge } = styleFor(days);
         tenantRows += `
             <tr style="${index % 2 === 0 ? 'background: #f8faf5;' : ''}">
-                <td style="padding: 10px 8px; color: #000000; font-weight: 500;">${tenant.full_name}</td>
-                <td style="padding: 10px 8px; color: #4a5568;">${tenant.pg_name || 'N/A'}</td>
-                <td style="padding: 10px 8px; color: #4a5568;">${tenant.room_number || 'N/A'}</td>
-                <td style="padding: 10px 8px; color: #4a5568;">${tenant.email}</td>
-                <td style="padding: 10px 8px; color: #4a5568;">${tenant.phone || 'N/A'}</td>
-                <td style="padding: 10px 8px; text-align: center; color: ${urgencyColor}; font-weight: 600;">${days} days</td>
-                <td style="padding: 10px 8px; text-align: center;"><span style="background: ${urgencyColor}; color: #ffffff; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 600;">${urgencyBadge}</span></td>
+                <td style="padding: 10px 8px; color: #000000; font-weight: 500;">${efrroRules.esc(tenant.full_name)}</td>
+                <td style="padding: 10px 8px; color: #4a5568;">${efrroRules.esc(tenant.pg_name || 'N/A')}</td>
+                <td style="padding: 10px 8px; color: #4a5568;">${efrroRules.esc(tenant.room_number || 'N/A')}</td>
+                <td style="padding: 10px 8px; color: #4a5568;">${efrroRules.esc(tenant.email)}</td>
+                <td style="padding: 10px 8px; color: #4a5568;">${efrroRules.esc(tenant.phone || 'N/A')}</td>
+                <td style="padding: 10px 8px; text-align: center; color: ${color}; font-weight: 600;">${efrroRules.shortLabel(days)}</td>
+                <td style="padding: 10px 8px; text-align: center;"><span style="background: ${color}; color: #ffffff; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 600;">${badge}</span></td>
             </tr>
         `;
     });
 
+    const summary = [
+        expiredCount ? `<strong style="color: #b91c1c;">${expiredCount} tenant(s) already have an EXPIRED e-FRRO</strong>` : '',
+        soonCount ? `<strong style="color: #e67e22;">${soonCount} tenant(s)</strong> have an e-FRRO expiring within the next 30 days` : ''
+    ].filter(Boolean).join(' and ');
+
     const content = `
     <tr>
         <td style="color: #000000; font-size: 24px; font-weight: 600; padding-bottom: 8px; text-align: center;">
-            Hello ${adminName}!
+            Hello ${efrroRules.esc(adminName)}!
         </td>
     </tr>
     <tr>
         <td style="color: #4a5568; font-size: 16px; line-height: 1.6; text-align: center; padding-bottom: 10px;">
-            <strong style="color: #e74c3c;">${expiringTenants.length} tenant(s)</strong> have e-FRRO documents expiring within the next 30 days.
-            Please review the list below and take appropriate action.
+            ${summary}. Please review the list below and take appropriate action.
         </td>
     </tr>
     <tr>
@@ -673,7 +689,7 @@ const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, expiringTenants)
             <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="background: #f8faf5; border-radius: 12px; border: 1px solid #e8ecf1;">
                 <tr>
                     <td style="padding: 20px;">
-                        <p style="color: #000000; font-size: 16px; font-weight: 600; margin: 0 0 16px 0; text-align: center;">📋 Expiring e-FRRO List</p>
+                        <p style="color: #000000; font-size: 16px; font-weight: 600; margin: 0 0 16px 0; text-align: center;">📋 e-FRRO Expiry List</p>
                         <div style="background: #ffffff; border-radius: 8px; padding: 10px; border: 1px solid #e8ecf1; overflow-x: auto;">
                             <table width="100%" style="border-collapse: collapse; font-size: 13px;">
                                 <thead>
@@ -683,7 +699,7 @@ const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, expiringTenants)
                                         <th style="padding: 10px 8px; text-align: left;">Room</th>
                                         <th style="padding: 10px 8px; text-align: left;">Email</th>
                                         <th style="padding: 10px 8px; text-align: left;">Phone</th>
-                                        <th style="padding: 10px 8px; text-align: center;">Days Left</th>
+                                        <th style="padding: 10px 8px; text-align: center;">e-FRRO</th>
                                         <th style="padding: 10px 8px; text-align: center;">Status</th>
                                     </tr>
                                 </thead>
@@ -699,18 +715,22 @@ const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, expiringTenants)
     </tr>
     `;
 
+    const subject = expiredCount
+        ? `🚨 e-FRRO Alert - ${expiredCount} expired, ${soonCount} expiring soon`
+        : `🚨 e-FRRO Expiry Alert - ${list.length} tenant(s) expiring soon`;
+
     const html = buildEmailTemplate({
-        title: `🚨 e-FRRO Expiry Alert - ${expiringTenants.length} tenant(s) expiring soon`,
+        title: subject,
         content,
         headerIcon: '🚨',
         headerLabel: 'Livinkey',
         headerColor: '#e74c3c',
         alertMessage: `
             <strong>Recommended Actions:</strong><br>
-            • Contact tenants with <strong style="color: #e74c3c;">7 or fewer days</strong> remaining immediately<br>
+            • Contact tenants with an <strong style="color: #b91c1c;">expired</strong> e-FRRO or <strong style="color: #e74c3c;">7 or fewer days</strong> remaining immediately<br>
             • Assist tenants with the e-FRRO renewal process<br>
             • Verify updated e-FRRO documents after renewal<br>
-            • Update the system with new e-FRRO expiry dates
+            • Update the system with new e-FRRO expiry dates (reminders stop once the date is updated)
         `,
         alertColor: '#e74c3c',
         footerText: 'This is an automated system alert.'
@@ -719,7 +739,7 @@ const sendEFRROExpiryAdminEmail = async (adminEmail, adminName, expiringTenants)
     await transporter.sendMail({
         from: `"Livinkey System" <${process.env.EMAIL_USER}>`,
         to: adminEmail,
-        subject: `🚨 e-FRRO Expiry Alert - ${expiringTenants.length} tenant(s) expiring soon`,
+        subject,
         html
     });
 };
