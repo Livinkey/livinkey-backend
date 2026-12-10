@@ -40,6 +40,7 @@ const siteSettingsRoutes = require("./routes/site.settings.routes");
 const appSettingsRoutes = require("./routes/app.settings.routes");
 const expenseRoutes = require("./routes/expense.routes");
 const electricityRoutes = require("./routes/electricity.routes");
+const checkoutRoutes = require("./routes/checkout.routes");
 
 const app = express();
 
@@ -125,8 +126,8 @@ app.use((req, res, next) => {
 // Health check endpoint
 // `build` / `features` let you confirm in one request that the deployed server is the latest code:
 // open https://api.livinkey.com/ and check that "tenant-reset-password" and "chatbot" are listed.
-const BUILD_ID = "2026-11-19-document-streaming";
-const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming"];
+const BUILD_ID = "2026-12-10-checkout-approval";
+const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming", "checkout-approval"];
 app.get("/health", (req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 app.get("/", (req, res) => {
     res.json({
@@ -171,6 +172,7 @@ app.use("/api/site-settings", siteSettingsRoutes);
 app.use("/api/app-settings", appSettingsRoutes);
 app.use("/api/expenses", expenseRoutes);
 app.use("/api/electricity", electricityRoutes);
+app.use("/api/checkouts", checkoutRoutes);
 app.use("/api/download-token", downloadTokenRoutes);
 
 // 404 handler for undefined routes
@@ -213,6 +215,7 @@ app.runBackgroundSetup = () => {
     ensureActivitySchema().catch(err => console.error("Activity schema init error:", err));
     ensureAdminConsoleSchema().catch(err => console.error("Admin console schema init error:", err));
     require("./config/receipts.stories.schema")().catch(err => console.error("Receipts/Stories schema init error:", err));
+    require("./config/checkout.schema")().catch(err => console.error("Checkout schema init error:", err));
     require("./config/perf.indexes")().catch(err => console.error("Index setup error:", err.message));
 };
 

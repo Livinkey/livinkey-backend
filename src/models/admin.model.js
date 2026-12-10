@@ -174,7 +174,9 @@ const createDefaultPermissions = async (connection, adminId) => {
         "about_livinkey",
         "expenses",
         "receipts",
-        "stories"
+        "stories",
+        "archive",
+        "checkouts"
     ];
 
     const values = modules.map(module => [

@@ -658,12 +658,14 @@ const archiveTenant = async (tenantId, {
     status = 'archived',
     checkoutDate = null,
     reason = null,
-    archivedBy = null
+    archivedBy = null,
+    connection: externalConnection = null   // join the caller's transaction (caller commits / rolls back)
 } = {}) => {
-    const connection = await db.getConnection();
+    const ownsConnection = !externalConnection;
+    const connection = externalConnection || await db.getConnection();
 
     try {
-        await connection.beginTransaction();
+        if (ownsConnection) await connection.beginTransaction();
 
         const tenant = await TenantModel.findById(tenantId);
         if (!tenant) {
@@ -697,14 +699,14 @@ const archiveTenant = async (tenantId, {
         // Soft-flag documents
         await TenantModel.softDeleteTenantDocuments(connection, tenantId, archivedBy, reason);
 
-        await connection.commit();
+        if (ownsConnection) await connection.commit();
         return true;
     } catch (error) {
-        await connection.rollback();
+        if (ownsConnection) await connection.rollback();
         console.error("Tenant Archive Error:", error);
         throw error;
     } finally {
-        connection.release();
+        if (ownsConnection) connection.release();
     }
 };
 
@@ -717,7 +719,7 @@ const deleteTenant = async (tenantId, options = {}) => {
     });
 };
 
-const checkoutTenant = async (tenantId, checkoutDate, archivedBy = null, reason = null) => {
+const checkoutTenant = async (tenantId, checkoutDate, archivedBy = null, reason = null, connection = null) => {
     if (!checkoutDate) {
         throw new Error("Checkout date is required");
     }
@@ -725,7 +727,8 @@ const checkoutTenant = async (tenantId, checkoutDate, archivedBy = null, reason 
         status: 'checked_out',
         checkoutDate,
         reason: reason || 'Checked out',
-        archivedBy
+        archivedBy,
+        connection
     });
 };
 
@@ -752,6 +755,20 @@ const restoreTenant = async (tenantId) => {
         }
 
         await TenantModel.restoreTenantDocuments(connection, tenantId);
+
+        // A restored tenant is living here again: close any un-refunded checkout record so the Checkouts
+        // module does not keep showing a deposit to return. (A deposit already handed back stays on record.)
+        try {
+            await connection.execute(
+                `UPDATE checkout_requests
+                 SET status = 'cancelled', cancelled_at = NOW(), refund_status = 'not_due',
+                     decision_note = LEFT(CONCAT('Reversed: tenant restored by admin. ', COALESCE(decision_note, '')), 500)
+                 WHERE tenant_id = ? AND status = 'completed' AND refund_status <> 'refunded'`,
+                [tenantId]
+            );
+        } catch (e) {
+            if (e.code !== 'ER_NO_SUCH_TABLE') throw e;
+        }
 
         // Re-occupy room if still valid
         if (tenant.room_id) {

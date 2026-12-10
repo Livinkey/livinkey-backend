@@ -118,6 +118,18 @@ const TENANT_NOTIFICATION_TYPES = {
         icon: '🏠',
         color: '#e74c3c',
         linkPrefix: '/tenant-notifications'
+    },
+    CHECKOUT_APPROVED: {
+        type: 'checkout_approved',
+        icon: '✅',
+        color: '#2ecc71',
+        linkPrefix: '/checkout'
+    },
+    CHECKOUT_REJECTED: {
+        type: 'checkout_rejected',
+        icon: '⚠️',
+        color: '#e74c3c',
+        linkPrefix: '/checkout'
     }
 };
 

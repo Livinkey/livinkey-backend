@@ -619,6 +619,10 @@ async function migrate() {
       }
     }
 
+    // Checkout module (ledger table, permission row, notification types, back-fill)
+    await require("../src/config/checkout.schema")();
+    console.log("Checkout schema ensured.");
+
     console.log(
       "LivinKey schema migration completed. " +
       "Existing business rows were not intentionally rewritten or deleted."

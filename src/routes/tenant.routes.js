@@ -42,8 +42,15 @@ router.get("/profile", tenantAuthMiddleware, tenantProfileController.getProfile)
 // Self-service (mobile app): roommates + checkout
 const tenantSelfController = require("../controllers/tenant.self.controller");
 router.get("/roommates", tenantAuthMiddleware, tenantSelfController.getRoommates);
+
+// Checkout: request -> admin approval -> tenant completes (see controllers/checkout.controller.js)
+const checkoutController = require("../controllers/checkout.controller");
+router.get("/checkout/status", tenantAuthMiddleware, checkoutController.tenantStatus);
+router.post("/checkout/request", tenantAuthMiddleware, checkoutController.tenantRequest);
+router.post("/checkout/cancel", tenantAuthMiddleware, checkoutController.tenantCancel);
+router.post("/checkout", tenantAuthMiddleware, checkoutController.tenantComplete);
+// Kept so older app builds get a clear answer instead of a 404: they can no longer check out directly.
 router.get("/checkout/eligibility", tenantAuthMiddleware, tenantSelfController.checkoutEligibility);
-router.post("/checkout", tenantAuthMiddleware, tenantSelfController.checkoutSelf);
 
 // ============================================================
 // FCM TOKEN MANAGEMENT (Add after auth routes)
@@ -199,10 +206,12 @@ router.get(
     tenantController.getArchiveStats
 );
 
+// Admin override only: normal checkouts are requested by the tenant, approved in the Checkouts module and
+// completed by the tenant in the app. Super admins can still check a tenant out on their behalf (lost phone,
+// tenant already left); it is recorded in the same Checkouts ledger.
 router.post(
     "/:id/checkout",
-    roleMiddleware("super_admin", "admin"),
-    permissionMiddleware("tenants", "delete"),
+    roleMiddleware("super_admin"),
     tenantController.checkoutTenant
 );
 

@@ -168,6 +168,26 @@ const NOTIFICATION_TYPES = {
         linkPrefix: '/maintenance/'
     },
     
+    // Checkout (tenant departures)
+    CHECKOUT_REQUESTED: {
+        type: 'checkout_requested',
+        icon: '🚪',
+        color: '#e67e22',
+        linkPrefix: '/checkouts'
+    },
+    CHECKOUT_CANCELLED: {
+        type: 'checkout_cancelled',
+        icon: '↩️',
+        color: '#95a5a6',
+        linkPrefix: '/checkouts'
+    },
+    CHECKOUT_COMPLETED: {
+        type: 'checkout_completed',
+        icon: '👋',
+        color: '#2ecc71',
+        linkPrefix: '/checkouts'
+    },
+
     // System
     SYSTEM_ALERT: {
         type: 'system_alert',
@@ -286,6 +306,47 @@ const sendNotificationToSuperAdmins = async (type, data) => {
         return adminIds.length;
     } catch (error) {
         console.error('Error sending notification to super admins:', error);
+        return 0;
+    }
+};
+
+/**
+ * Send notification to the people who may act on a module: every super admin plus every active admin
+ * whose permission for `moduleName` includes "view".
+ */
+const sendNotificationToAuthorizedAdmins = async (type, data, moduleName) => {
+    try {
+        const config = NOTIFICATION_TYPES[type];
+        if (!config) throw new Error(`Invalid notification type: ${type}`);
+
+        const [admins] = await db.execute(
+            `
+            SELECT a.id FROM admins a
+            WHERE a.is_active = 1
+              AND (
+                    a.role = 'super_admin'
+                 OR (a.role = 'admin' AND EXISTS (
+                        SELECT 1 FROM admin_permissions ap
+                        WHERE ap.admin_id = a.id AND ap.module_name = ? AND ap.can_view = 1))
+              )
+            `,
+            [moduleName]
+        );
+        if (admins.length === 0) return 0;
+
+        await NotificationModel.createNotificationsForAdmins(admins.map(a => a.id), {
+            type: config.type,
+            title: data.title,
+            message: data.message,
+            entity_id: data.entity_id || null,
+            entity_type: data.entity_type || null,
+            link: data.link || (config.linkPrefix + (data.entity_id || '')),
+            icon: data.icon || config.icon,
+            color: data.color || config.color
+        });
+        return admins.length;
+    } catch (error) {
+        console.error('Error sending notification to authorized admins:', error);
         return 0;
     }
 };
@@ -521,6 +582,7 @@ module.exports = {
     sendNotification,
     sendNotificationToAllAdmins,
     sendNotificationToSuperAdmins,
+    sendNotificationToAuthorizedAdmins,
     getAdminNotifications,
     getUnreadNotifications,
     getUnreadCount,

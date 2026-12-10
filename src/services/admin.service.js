@@ -58,7 +58,9 @@ const updatePermissions = async (adminId, permissions) => {
             "activity_logs",
             "conversations",
             "receipts",
-            "stories"
+            "stories",
+            "archive",
+            "checkouts"
         ];
 
         for (const moduleName of Object.keys(permissions)) {

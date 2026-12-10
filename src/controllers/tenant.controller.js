@@ -426,16 +426,15 @@ const checkoutTenant = async (req, res) => {
                 message: "Checkout date is required"
             });
         }
-        const archivedBy = req.admin ? req.admin.id : null;
-        await tenantService.checkoutTenant(id, checkout_date, archivedBy, reason || null);
+        await require("../services/checkout.service").adminOverrideCheckout(id, req.admin, { checkout_date, reason });
 
         return res.status(200).json({
             success: true,
-            message: "Tenant checked out successfully"
+            message: "Tenant checked out successfully. The record is in the Checkouts module."
         });
     } catch (error) {
         console.error("Checkout Tenant Error:", error);
-        return res.status(400).json({
+        return res.status(error.status || 400).json({
             success: false,
             message: error.message || "Internal server error"
         });
