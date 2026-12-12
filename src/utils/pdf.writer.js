@@ -1,6 +1,6 @@
 /**
  * Tiny dependency-free PDF writer (A4, standard Helvetica fonts, JPEG images).
- * Enough for receipts / statements: text, lines, rectangles, images.
+ * Enough for receipts / statements: text, lines, rectangles, vector paths, images, clickable links.
  *
  * Coordinates use a TOP-LEFT origin in points (1pt = 1/72in), like a screen: y grows downwards.
  *
@@ -64,7 +64,7 @@ class PdfDoc {
         this.addPage();
     }
 
-    addPage() { this.cur = { ops: [], images: new Set() }; this.pages.push(this.cur); return this; }
+    addPage() { this.cur = { ops: [], images: new Set(), links: [] }; this.pages.push(this.cur); return this; }
 
     /** Width of `str` in points. */
     static textWidth(str, size = 10, bold = false) {
@@ -122,6 +122,46 @@ class PdfDoc {
         return this;
     }
 
+
+    /**
+     * Filled / stroked vector path. `cmds` use the same TOP-LEFT coordinates as everything else:
+     *   ["M", x, y]  ["L", x, y]  ["C", x1, y1, x2, y2, x3, y3]  ["Z"]
+     */
+    path(cmds, { fill = null, stroke = null, lineWidth = 1 } = {}) {
+        const ops = ["q"];
+        if (fill) { const [r, g, b] = hexRgb(fill); ops.push(`${num(r)} ${num(g)} ${num(b)} rg`); }
+        if (stroke) { const [r, g, b] = hexRgb(stroke); ops.push(`${num(r)} ${num(g)} ${num(b)} RG ${num(lineWidth)} w`); }
+        for (const c of cmds) {
+            const k = c[0];
+            const pt = (i) => `${num(c[i])} ${num(this.H - c[i + 1])}`;
+            if (k === "M") ops.push(`${pt(1)} m`);
+            else if (k === "L") ops.push(`${pt(1)} l`);
+            else if (k === "C") ops.push(`${pt(1)} ${pt(3)} ${pt(5)} c`);
+            else if (k === "Z") ops.push("h");
+        }
+        ops.push(fill && stroke ? "B" : fill ? "f" : "S", "Q");
+        this.cur.ops.push(ops.join(" "));
+        return this;
+    }
+
+    /** Rounded rectangle (radius r), top-left coordinates. */
+    roundRect(x, y, w, h, r, opts = {}) {
+        const k = r * 0.5523;
+        return this.path([
+            ["M", x + r, y], ["L", x + w - r, y], ["C", x + w - r + k, y, x + w, y + r - k, x + w, y + r],
+            ["L", x + w, y + h - r], ["C", x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h],
+            ["L", x + r, y + h], ["C", x + r - k, y + h, x, y + h - r + k, x, y + h - r],
+            ["L", x, y + r], ["C", x, y + r - k, x + r - k, y, x + r, y], ["Z"],
+        ], opts);
+    }
+
+    /** Clickable area that opens `url` (http/https only). */
+    link(x, y, w, h, url) {
+        if (!/^https?:\/\//i.test(String(url || ""))) return this;
+        this.cur.links.push({ x, y, w, h, url: String(url) });
+        return this;
+    }
+
     /** Parse a JPEG buffer into something image() understands. Throws if it is not a (supported) JPEG. */
     static jpeg(buf) {
         if (!Buffer.isBuffer(buf) || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new Error("Not a JPEG image");
@@ -173,7 +213,9 @@ class PdfDoc {
             const content = zlib.deflateSync(Buffer.from(pg.ops.join("\n"), "latin1"));
             const cid = add(Buffer.concat([Buffer.from(`<< /Filter /FlateDecode /Length ${content.length} >>\nstream\n`), content, Buffer.from("\nendstream")]));
             const xo = [...pg.images].map((i) => `/Im${i} ${imageIds[i]} 0 R`).join(" ");
-            return add(Buffer.from(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(this.W)} ${num(this.H)}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R /F3 ${f3} 0 R >> ${xo ? `/XObject << ${xo} >>` : ""} >> /Contents ${cid} 0 R >>`));
+            const annotIds = (pg.links || []).map((l) => add(Buffer.from(`<< /Type /Annot /Subtype /Link /Rect [${num(l.x)} ${num(this.H - l.y - l.h)} ${num(l.x + l.w)} ${num(this.H - l.y)}] /Border [0 0 0] /A << /S /URI /URI (${esc(Buffer.from(l.url, "latin1"))}) >> >>`)));
+            const annots = annotIds.length ? `/Annots [${annotIds.map((i) => `${i} 0 R`).join(" ")}]` : "";
+            return add(Buffer.from(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(this.W)} ${num(this.H)}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R /F3 ${f3} 0 R >> ${xo ? `/XObject << ${xo} >>` : ""} >> /Contents ${cid} 0 R ${annots} >>`));
         });
 
         const infoId = add(Buffer.from(`<< /Title (${esc(toWin(this.title))}) /Author (${esc(toWin(this.author))}) /Producer (Livinkey) >>`));
