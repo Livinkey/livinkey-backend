@@ -82,67 +82,60 @@ const normalizeReceipt = (r = {}) => {
 };
 
 
-// ---- "Download the app" badges (drawn as vectors, so no image files are needed) ----
+// ---- "Download our app" badges: official Google Play artwork + App Store badge, embedded as high-res images ----
 const APP_STORE_URL = "https://apps.apple.com/in/app/livinkey/id6843593806";
 const PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.livinkey.app";
-const BADGE_H = 30;
-
-/** Map a point of the unit square to the box (x, y, size). */
-const unit = (x, y, size) => (u, v) => [x + u * size, y + v * size];
-
-const drawAppleLogo = (pdf, x, y, size, color) => {
-    const P = unit(x, y, size), c = (a, b, cc, d, e, f) => ["C", ...P(a, b), ...P(cc, d), ...P(e, f)];
-    pdf.path([
-        ["M", ...P(0.50, 0.30)],
-        c(0.42, 0.22, 0.10, 0.24, 0.10, 0.60),
-        c(0.10, 0.82, 0.27, 1.00, 0.38, 1.00),
-        c(0.45, 1.00, 0.47, 0.96, 0.50, 0.96),
-        c(0.53, 0.96, 0.55, 1.00, 0.62, 1.00),
-        c(0.74, 1.00, 0.88, 0.84, 0.91, 0.68),
-        c(0.78, 0.62, 0.76, 0.42, 0.88, 0.36),
-        c(0.80, 0.24, 0.58, 0.22, 0.50, 0.30),
-        ["Z"],
-    ], { fill: color });
-    pdf.path([
-        ["M", ...P(0.52, 0.27)],
-        c(0.50, 0.14, 0.58, 0.04, 0.72, 0.00),
-        c(0.74, 0.12, 0.64, 0.25, 0.52, 0.27),
-        ["Z"],
-    ], { fill: color });
+const badgeCache = {};
+const loadBadge = (file) => {
+    if (badgeCache[file] !== undefined) return badgeCache[file] || null;
+    try { badgeCache[file] = PdfDoc.jpeg(fs.readFileSync(path.join(__dirname, "../assets", file))); } catch (_) { badgeCache[file] = false; }
+    return badgeCache[file] || null;
 };
 
-const drawPlayLogo = (pdf, x, y, size) => {
-    const P = unit(x, y, size);
-    const A = P(0.04, 0.0), B = P(0.04, 1.0), C = P(0.98, 0.5), M = P(0.40, 0.5);
-    const tri = (a, b, d, fill) => pdf.path([["M", ...a], ["L", ...b], ["L", ...d], ["Z"]], { fill });
-    tri(A, B, M, "#00a0ff");                       // blue (left)
-    tri(A, C, M, "#00e676");                       // green (upper)
-    tri(B, C, M, "#ff3d44");                       // red (lower)
-    tri(P(0.74, 0.27), P(0.74, 0.73), C, "#ffc107"); // yellow (tip)
-};
+/**
+ * Footer, all on ONE line when it fits:  www | e-mail | phones   Download our app [App Store] [Google Play]
+ * The text size shrinks a little (9 -> 7.5pt) for long custom footer lines; if it still does not fit,
+ * the badges drop to a second centred row. Returns the y just below the footer.
+ */
+const drawFooter = (pdf, contactLine, y) => {
+    const PAGE_W = 595.28, MAX_W = PAGE_W - 56;
+    const BH = 19, GAP = 8, CAPTION = "Download our app";
+    const apple = loadBadge("badge-appstore.jpg"), play = loadBadge("badge-googleplay.jpg");
+    const bw = (img) => (img ? BH * (img.w / img.h) : 0);
+    const badgesW = bw(apple) + bw(play) + (apple && play ? GAP : 0);
 
-/** Draws the two store badges centred on `cx`, top at `y`; returns the y just below them. */
-const drawStoreBadges = (pdf, cx, y) => {
-    const GAP = 14, WA = 98, WG = 118;
-    const x0 = cx - (WA + GAP + WG) / 2;
-    const frame = (x, w) => pdf.roundRect(x, y, w, BADGE_H, 5, { fill: "#000000", stroke: "#a6a6a6", lineWidth: 0.6 });
+    if (!badgesW) { // badge images missing: plain footer
+        pdf.text(contactLine, 30, y, { size: 9, color: "#1155cc", align: "center", width: PAGE_W - 60 });
+        return y + 12;
+    }
+    let size = 9, widths;
+    for (; size >= 7.5; size -= 0.5) {
+        widths = { c: PdfDoc.textWidth(contactLine, size), cap: PdfDoc.textWidth(CAPTION, size) };
+        if (widths.c + 14 + widths.cap + 6 + badgesW <= MAX_W) break;
+    }
+    widths = { c: PdfDoc.textWidth(contactLine, size), cap: PdfDoc.textWidth(CAPTION, size) };
+    const oneLine = widths.c + 14 + widths.cap + 6 + badgesW <= MAX_W;
 
-    // App Store
-    frame(x0, WA);
-    drawAppleLogo(pdf, x0 + 9, y + 6.5, 17, "#ffffff");
-    pdf.text("Download on the", x0 + 33, y + 5.2, { size: 6, color: "#ffffff" });
-    pdf.text("App Store", x0 + 33, y + 12.2, { size: 13, bold: true, color: "#ffffff" });
-    pdf.link(x0, y, WA, BADGE_H, APP_STORE_URL);
+    const drawBadges = (x, by) => {
+        if (apple) { pdf.image(apple, x, by, 0, BH); pdf.link(x, by, bw(apple), BH, APP_STORE_URL); x += bw(apple) + GAP; }
+        if (play) { pdf.image(play, x, by, 0, BH); pdf.link(x, by, bw(play), BH, PLAY_STORE_URL); }
+    };
 
-    // Google Play
-    const x1 = x0 + WA + GAP;
-    frame(x1, WG);
-    drawPlayLogo(pdf, x1 + 9, y + 6, 18);
-    pdf.text("GET IT ON", x1 + 34, y + 5.2, { size: 6, color: "#ffffff" });
-    pdf.text("Google Play", x1 + 34, y + 12.2, { size: 13, bold: true, color: "#ffffff" });
-    pdf.link(x1, y, WG, BADGE_H, PLAY_STORE_URL);
-
-    return y + BADGE_H;
+    if (oneLine) {
+        const total = widths.c + 14 + widths.cap + 6 + badgesW;
+        let x = (PAGE_W - total) / 2;
+        const by = y + size * 0.5 - BH / 2;               // badges centred on the text line
+        pdf.text(contactLine, x, y, { size, color: "#1155cc" }); x += widths.c + 14;
+        pdf.text(CAPTION, x, y, { size, color: "#444444" }); x += widths.cap + 6;
+        drawBadges(x, by);
+        return by + BH;
+    }
+    pdf.text(contactLine, 30, y, { size: 9, color: "#1155cc", align: "center", width: PAGE_W - 60 });
+    const capW = PdfDoc.textWidth(CAPTION, 8.5), total = capW + 6 + badgesW;
+    const x = (PAGE_W - total) / 2, by = y + 15;
+    pdf.text(CAPTION, x, by + BH / 2 - 4, { size: 8.5, color: "#444444" });
+    drawBadges(x + capW + 6, by);
+    return by + BH;
 };
 
 const buildReceiptPdf = (receipt, settings = {}) => {
@@ -259,13 +252,9 @@ const buildReceiptPdf = (receipt, settings = {}) => {
     pdf.text(set.tenant_label, R - boxW, sigTop + boxH + 5, { size: 9.5, bold: true, align: "center", width: boxW });
 
     // ---- footer
-    const footY = sigTop + boxH + 62;
-    pdf.text(set.contact_line, 30, footY, { size: 9, color: "#1155cc", align: "center", width: 595.28 - 60 });
-    // app download badges (clickable) right under the links / phones line
-    pdf.text("Download the Livinkey app", 30, footY + 20, { size: 8.5, color: "#555555", align: "center", width: 595.28 - 60 });
-    const badgesBottom = drawStoreBadges(pdf, 595.28 / 2, footY + 34);
+    const badgesBottom = drawFooter(pdf, set.contact_line, sigTop + boxH + 62);
     if (receipt.notes) {
-        PdfDoc.wrap(`Note: ${receipt.notes}`, CW, 9).slice(0, 4).forEach((ln, i) => pdf.text(ln, L, badgesBottom + 18 + i * 12, { size: 9, color: "#444444" }));
+        PdfDoc.wrap(`Note: ${receipt.notes}`, CW, 9).slice(0, 4).forEach((ln, i) => pdf.text(ln, L, badgesBottom + 16 + i * 12, { size: 9, color: "#444444" }));
     }
     return pdf.toBuffer();
 };
