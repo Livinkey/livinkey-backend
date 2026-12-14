@@ -8,7 +8,8 @@
  *   failed   -> send on ONCE: the tenant's other number, then e-mail (and remember "not on WhatsApp" if that was the reason).
  *   pending  -> wait.
  *   unknown  -> wait until BIGTOS_VERIFY_GIVEUP_SEC, then MESSAGING_UNVERIFIED_ACTION decides:
- *                 none (default)          leave the message as "sent"; e-mail is NOT used unless delivery is proven failed
+ *                 email_critical (default) e-mail only critical messages (OTP / credentials) that could not be confirmed
+ *                 none                     leave the message as "sent"; e-mail is NOT used unless delivery is proven failed
  *                 email_all                e-mail everything that could not be confirmed (old, noisy behaviour)
  */
 const db = require("../config/db");
@@ -22,7 +23,8 @@ const routing = require("./whatsapp.routing");
 const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
 const delaySec = () => num(process.env.BIGTOS_VERIFY_DELAY_SEC, 30);
 const giveUpSec = () => num(process.env.BIGTOS_VERIFY_GIVEUP_SEC, 240);
-const unverifiedAction = () => String(process.env.MESSAGING_UNVERIFIED_ACTION || "none").toLowerCase();
+// Default "email_critical": a login/password/OTP message whose delivery could not be confirmed is also e-mailed.
+const unverifiedAction = () => String(process.env.MESSAGING_UNVERIFIED_ACTION || "email_critical").toLowerCase();
 
 let running = false;
 
@@ -54,6 +56,7 @@ const processRow = async (d) => {
     if (ageSec < giveUp) return; // pending or not visible in History yet – look again next round
 
     // Could not confirm either way.
+    console.warn(`[verifier] delivery ${d.id}: History could not confirm the WhatsApp message to ${String(v.to).slice(0, 4)}…${String(v.to).slice(-3)} after ${Math.round(ageSec)}s (action: ${unverifiedAction()}). rows read: ${res.rowCount ?? "?"}${res.error ? `, error: ${res.error}` : ""}`);
     const action = unverifiedAction();
     if (action === "email_all" || (action === "email_critical" && v.critical)) {
         return messaging.continueAfterFailure(d, { errorMessage: "Delivery could not be confirmed", emailOnly: true });

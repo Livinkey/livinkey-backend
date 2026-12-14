@@ -230,11 +230,15 @@ const channelsOf = (chain) => chain.map((c) => stepOf(c).channel);
 
 /**
  * Should an e-mail copy go out even though the phone channel accepted the message?
- * NEVER by default: a tenant gets ONE message on their phone; e-mail is only the fallback when the phone
+ * Normal messages: NO - a tenant gets ONE message on their phone; e-mail is only the fallback when the phone
  * route fails (no number, not on WhatsApp, provider rejected, delivery proven failed).
- * Only a caller that passes emailCopy: true explicitly (e.g. an admin ticking "also e-mail") gets a copy.
+ * LOGIN CREDENTIALS (welcome / password reset = sensitive messages, deliverEverywhere): YES, always.
+ * Bigtos answers "accepted" even for a number that is not on WhatsApp and only fails afterwards, so for the one
+ * message that locks a person out when it is lost, "accepted" is not good enough: it goes to WhatsApp on every
+ * number the person has AND to their e-mail.
+ * A caller can still force it on/off with emailCopy: true / false.
  */
-const wantsEmailCopy = ({ emailCopy }) => emailCopy === true;
+const wantsEmailCopy = ({ emailCopy, deliverEverywhere }) => emailCopy === true || (emailCopy === undefined && deliverEverywhere === true);
 
 const safeTemplateData = (td = {}) => {
     const { otp, billData, ...rest } = td || {};
@@ -279,7 +283,7 @@ const executeStep = async (channel, payload, richEmail) => {
  *  - E-mail runs when nothing else took the message, or ALWAYS when emailAlways is set (a copy).
  * @returns {{channel, status, sid, pending:Array, attempts, ok:boolean, emailSent:boolean}}
  */
-const runChain = async ({ chain, payload, attempts = [], richEmail = null, emailAlways = false }) => {
+const runChain = async ({ chain, payload, attempts = [], richEmail = null, emailAlways = false, allNumbers = false }) => {
     let accepted = null; // first phone step that took the message
     let acceptedAt = -1;
     let whatsappAccepted = false;
@@ -291,7 +295,7 @@ const runChain = async ({ chain, payload, attempts = [], richEmail = null, email
         if (channel === "email") {
             if (accepted && !emailAlways) continue;
         } else {
-            if (accepted) continue; // one number is enough – never message a second number once one accepted
+            if (accepted && !allNumbers) continue; // one number is enough – never message a second number once one accepted (credentials: every number)
             if (channel === "sms" && whatsappAccepted) continue; // SMS is only the replacement for a failed WhatsApp
         }
         const to = step.to || payload.e164 || null;
@@ -315,7 +319,8 @@ const runChain = async ({ chain, payload, attempts = [], richEmail = null, email
     if (accepted) {
         // Park the rest of the chain only when somebody can resume it later: a provider status callback, or the
         // History-API verifier (WhatsApp only; inbox replies are never escalated; an e-mail already sent is not repeated).
-        const canResume = bigtos.HAS_STATUS_CALLBACKS || (accepted.channel === "whatsapp" && payload.type !== "text" && bigtos.isVerificationEnabled());
+        // allNumbers (credentials): every number and the e-mail were already tried above, nothing is left to resume.
+        const canResume = !allNumbers && (bigtos.HAS_STATUS_CALLBACKS || (accepted.channel === "whatsapp" && payload.type !== "text" && bigtos.isVerificationEnabled()));
         const pending = canResume ? chain.slice(acceptedAt + 1).filter((st) => !(emailSent && stepOf(st).channel === "email")) : [];
         return { ok: true, channel: accepted.channel, status: accepted.status, sid: accepted.sid, acceptedTo: accepted.to, pending, attempts, emailSent };
     }
@@ -418,7 +423,8 @@ const sendMessage = async ({
     sensitive = false, // true for passwords etc.: the admin inbox keeps only previewText, never the text
     previewText = null,
     critical = false, // OTP / passwords: WhatsApp goes to every registered number of the person, not just the first
-    emailCopy = undefined, // true/false forces an e-mail copy on/off; default follows MESSAGING_EMAIL_COPY
+    emailCopy = undefined, // true/false forces an e-mail copy on/off
+    deliverEverywhere = undefined, // true: WhatsApp on EVERY number of the person + e-mail copy (default: true for sensitive messages, i.e. credentials)
 }) => {
     const kind = normalizeUserType(userType);
     const results = {
@@ -431,11 +437,16 @@ const sendMessage = async ({
     // Replies typed in the WhatsApp inbox go to the number that wrote to us, nowhere else.
     const rcpt = await resolveRecipient({ userId, userType: kind, phone, countryCode, email, name, useOtherNumbers: type !== "text" });
     const isCritical = !!(critical || sensitive || type === "otp");
-    const emailAlways = !skipEmail && wantsEmailCopy({ type, critical: isCritical, emailCopy });
+    // MESSAGING_CREDENTIALS_MODE=fallback (default): ONE channel, the rest only if it fails.
+    // MESSAGING_CREDENTIALS_MODE=everywhere: credentials go to every number AND e-mail at once (most reliable, noisiest).
+    const credentialsEverywhere = String(process.env.MESSAGING_CREDENTIALS_MODE || "fallback").toLowerCase() === "everywhere";
+    const everywhere = deliverEverywhere === undefined ? (!!sensitive && credentialsEverywhere) : !!deliverEverywhere;
+    const emailAlways = !skipEmail && wantsEmailCopy({ emailCopy, deliverEverywhere: everywhere });
     // ONE number per message: best-known WhatsApp number first; the other one only as a replacement.
     const ranked = await routing.rank(rcpt.numbers);
     // numbers Bigtos recently said are not on WhatsApp are skipped when an e-mail address can take over instead
-    rcpt.numbers = rcpt.email ? ranked.ordered.filter((n) => !ranked.bad.includes(n.e164)) : ranked.ordered;
+    // (credentials go to every number, even one that was once reported as "not on WhatsApp" - that report may be stale)
+    rcpt.numbers = rcpt.email && !everywhere ? ranked.ordered.filter((n) => !ranked.bad.includes(n.e164)) : ranked.ordered;
     const data = { ...(templateData || {}), title: title || subject || templateData?.title, body: body ?? templateData?.body ?? templateData?.message };
     const hdr = header && type !== "otp" ? await tenantHeaderOf(userId, kind) : null;
     const lnk = await buildLink(link, { userId, userType: kind });
@@ -503,7 +514,7 @@ const sendMessage = async ({
         throw new Error(`Message not sent: ${why}.`);
     }
 
-    const outcome = await runChain({ chain, payload, richEmail, emailAlways });
+    const outcome = await runChain({ chain, payload, richEmail, emailAlways, allNumbers: everywhere });
     if (messageId) {
         try { await persistOutcome({ target: { messageId }, outcome, payload }); }
         catch (e) { console.error("[messaging] could not save delivery state:", e.message); }

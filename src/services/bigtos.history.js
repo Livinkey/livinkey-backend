@@ -51,7 +51,12 @@ const classify = (row) => {
     const status = first(row, ["status", "message_status", "msg_status", "delivery_status", "state", "ack", "result"]);
     const reason = String(first(row, ["error", "error_message", "reason", "remark", "remarks", "response"]) ?? "");
     const blob = `${status ?? ""} ${reason}`;
-    const notOnWhatsApp = client.NOT_ON_WHATSAPP.test(blob);
+    // Bigtos shows the reason ("The number does not exist on whatsapp") in a column whose name the docs do not give,
+    // so every column except the message text itself is searched.
+    const TEXT_KEYS = new Set(["msg", "message", "text", "body", "content"]);
+    const others = Object.entries(row || {}).filter(([k]) => !TEXT_KEYS.has(k)).map(([, v]) => (v && typeof v === "object" ? JSON.stringify(v) : String(v ?? ""))).join(" ");
+    const notOnWhatsApp = client.NOT_ON_WHATSAPP.test(blob) || client.NOT_ON_WHATSAPP.test(others);
+    if (notOnWhatsApp) return { state: "failed", notOnWhatsApp: true };
     if (typeof status === "number" || /^-?\d$/.test(String(status ?? ""))) {
         const n = Number(status);
         if (n < 0) return { state: "failed", notOnWhatsApp };
@@ -90,6 +95,12 @@ const statusFromRows = (rows, { to, text, id, sentAt }) => {
     if (!hit && wantText) {
         const same = cands.filter((c) => c.txt && c.txt === wantText && (sent === null || c.t === null || c.t >= sent - 10 * 60 * 1000));
         hit = same.sort((a, b) => (b.t ?? 0) - (a.t ?? 0))[0] || null;
+        if (!hit) {
+            // Bigtos may show its times in another zone than the one assumed (BIGTOS_HISTORY_TZ_OFFSET_MIN): the same text
+            // to the same number within 15 h of our send is still our message – take the closest one.
+            const near = cands.filter((c) => c.txt && c.txt === wantText && (sent === null || c.t === null || Math.abs(c.t - sent) <= 15 * 3600 * 1000));
+            hit = near.sort((a, b) => (sent === null || a.t === null || b.t === null ? 0 : Math.abs(a.t - sent) - Math.abs(b.t - sent)))[0] || null;
+        }
     }
     if (!hit && sent !== null) {
         const fresh = cands.filter((c) => c.t !== null && c.t >= sent - 2 * 60 * 1000);
@@ -111,7 +122,7 @@ const loadRows = async () => {
 };
 
 const check = async (msg) => {
-    try { return statusFromRows(await loadRows(), msg); }
+    try { const rows = await loadRows(); return { ...statusFromRows(rows, msg), rowCount: rows.length }; }
     catch (e) { console.error("[bigtos-history] could not read history:", e.message); return { state: "unknown", error: e.message }; }
 };
 

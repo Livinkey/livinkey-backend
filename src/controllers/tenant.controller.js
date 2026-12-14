@@ -858,7 +858,11 @@ const resetTenantPassword = async (req, res) => {
         } catch (_) {}
 
         const via = out.channels.length ? ` by ${out.channels.join(" and ")}` : "";
-        return res.json({ success: true, message: `A new temporary password was sent to ${out.name}${via}.`, data: { channels: out.channels } });
+        // WhatsApp "accepted" is not "delivered" (Bigtos accepts numbers that are not on WhatsApp), so say so.
+        const note = out.channels.includes("WhatsApp") && !out.channels.includes("email")
+            ? " WhatsApp only confirms it accepted the message - if they do not receive it, check that the number has WhatsApp."
+            : "";
+        return res.json({ success: true, message: `A new temporary password was sent to ${out.name}${via}.${note}`, data: { channels: out.channels } });
     } catch (error) {
         if (error.status) return res.status(error.status).json({ success: false, message: error.message });
         console.error("Reset tenant password error:", error);
