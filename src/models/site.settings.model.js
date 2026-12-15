@@ -138,6 +138,51 @@ async function updateWebsiteSettings(values, updatedBy = null) {
   return getWebsiteSettings();
 }
 
+// ============================================================
+// Website theme (developer-only; deliberately NOT part of WEBSITE_FIELDS,
+// so the normal "Website control" save can never change it)
+// ============================================================
+const THEME_KEY = "site_theme";           // "normal" | "winter"
+const SNOW_KEY  = "site_theme_snow";      // "off" | "light" | "normal" | "heavy"
+const THEMES = ["normal", "winter"];
+const SNOW_LEVELS = ["off", "light", "normal", "heavy"];
+
+async function getTheme() {
+  const [rows] = await db.execute(
+    `SELECT setting_key, setting_value, updated_at, updated_by FROM site_settings WHERE setting_key IN (?, ?)`,
+    [THEME_KEY, SNOW_KEY]
+  );
+  const map = {}; let at = null, by = null;
+  for (const r of rows) {
+    map[r.setting_key] = r.setting_value;
+    if (!at || new Date(r.updated_at) > new Date(at)) { at = r.updated_at; by = r.updated_by; }
+  }
+  return {
+    theme: THEMES.includes(map[THEME_KEY]) ? map[THEME_KEY] : "normal",
+    snow: SNOW_LEVELS.includes(map[SNOW_KEY]) ? map[SNOW_KEY] : "normal",
+    updated_at: at,
+    updated_by: by,
+  };
+}
+
+async function setTheme({ theme, snow }, updatedBy = null) {
+  const put = (key, value) => db.execute(
+    `INSERT INTO site_settings (setting_key, setting_value, updated_by) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
+    [key, String(value), updatedBy]
+  );
+  if (typeof theme !== "undefined") {
+    if (!THEMES.includes(theme)) throw Object.assign(new Error("theme must be one of: " + THEMES.join(", ")), { status: 400 });
+    await put(THEME_KEY, theme);
+  }
+  if (typeof snow !== "undefined") {
+    if (!SNOW_LEVELS.includes(snow)) throw Object.assign(new Error("snow must be one of: " + SNOW_LEVELS.join(", ")), { status: 400 });
+    await put(SNOW_KEY, snow);
+  }
+  invalidatePublicCache();
+  return getTheme();
+}
+
 // Tiny in-memory cache so the public site never hammers the database.
 let _publicCache = { at: 0, data: null };
 function invalidatePublicCache() { _publicCache = { at: 0, data: null }; }
@@ -145,7 +190,11 @@ function invalidatePublicCache() { _publicCache = { at: 0, data: null }; }
 async function getPublicConfig() {
   if (_publicCache.data && Date.now() - _publicCache.at < 15000) return _publicCache.data;
   const { settings } = await getWebsiteSettings();
+  let themeCfg = { theme: "normal", snow: "normal" };
+  try { const t = await getTheme(); themeCfg = { theme: t.theme, snow: t.snow }; } catch (_) { /* fail open: normal theme */ }
   const data = {
+    theme: themeCfg.theme,
+    theme_snow: themeCfg.snow,
     site_name: settings.site_name,
     site_tagline: settings.site_tagline,
     contact: {
@@ -182,4 +231,8 @@ module.exports = {
   updateWebsiteSettings,
   getPublicConfig,
   invalidatePublicCache,
+  getTheme,
+  setTheme,
+  THEMES,
+  SNOW_LEVELS,
 };

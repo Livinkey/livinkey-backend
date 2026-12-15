@@ -192,6 +192,31 @@ exports.clearCaches = async (req, res) => {
     } catch (e) { fail(res, e, "clearCaches"); }
 };
 
+// ============================================================ website theme
+// Normal / Winter look of the public website. Developer-only (route is behind developerOnly).
+exports.themeGet = async (req, res) => {
+    try {
+        const SiteSettings = require("../models/site.settings.model");
+        ok(res, { ...(await SiteSettings.getTheme()), themes: SiteSettings.THEMES, snow_levels: SiteSettings.SNOW_LEVELS });
+    } catch (e) { fail(res, e, "themeGet"); }
+};
+
+exports.themeSet = async (req, res) => {
+    try {
+        const SiteSettings = require("../models/site.settings.model");
+        const { theme, snow } = req.body || {};
+        if (typeof theme === "undefined" && typeof snow === "undefined") return res.status(400).json({ success: false, message: "Provide a theme and/or snow level." });
+        const who = req.admin?.name || req.admin?.email || `Admin #${req.admin?.id}`;
+        const data = await SiteSettings.setTheme({ theme, snow }, who);
+        try { const rc = require("../utils/response.cache"); if (rc.clear) rc.clear(); else if (rc.invalidateAll) rc.invalidateAll(); } catch (_) {}
+        await audit(req, "website_theme", null, `theme=${data.theme}, snow=${data.snow}`);
+        ok(res, data, `Website theme set to ${data.theme}.`);
+    } catch (e) {
+        if (e && e.status === 400) return res.status(400).json({ success: false, message: e.message });
+        fail(res, e, "themeSet");
+    }
+};
+
 // ============================================================ accounts
 exports.accounts = async (req, res) => {
     try {

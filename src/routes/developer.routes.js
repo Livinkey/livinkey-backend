@@ -22,6 +22,9 @@ router.post("/maintenance/:id/end", c.maintenanceEnd);
 router.post("/maintenance/:id/cancel", c.maintenanceCancel);
 router.post("/maintenance/:id/extend", c.maintenanceExtend);
 
+router.get("/theme", c.themeGet);
+router.put("/theme", c.themeSet);
+
 router.get("/logs", c.logs);
 router.delete("/logs", c.logsClear);
 
