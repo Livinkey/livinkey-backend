@@ -9,6 +9,22 @@ const { uploadFile, deleteFile } = require("../services/upload.service");
 const { sendWelcomeAdminEmail } = require("../services/mail.service");
 const messagingService = require("../services/messaging.service");
 const { ADMIN_URL } = require("../utils/links");
+const { roleLabel } = require("../utils/roles");
+
+/**
+ * A Developer account is above the Super Admin: nobody except the developer himself may view,
+ * edit, reset, change permissions of or delete it. Returns true (and answers 403) when blocked.
+ */
+const blockedByDeveloperRule = (req, res, target) => {
+    if (!target || target.role !== "developer") return false;
+    if (req.admin && req.admin.isDeveloper && Number(req.admin.id) === Number(target.id)) return false;
+    res.status(403).json({
+        success: false,
+        code: "DEVELOPER_PROTECTED",
+        message: "This is a Developer account. It can only be viewed or changed by the developer himself."
+    });
+    return true;
+};
 
 exports.createAdmin = async (req, res) => {
 
@@ -34,6 +50,15 @@ exports.createAdmin = async (req, res) => {
 
             });
 
+        }
+
+        // Only a developer can create a Super Admin or another Developer.
+        const requestedRole = String(req.body.role || "admin").trim();
+        if (!["admin", "super_admin", "developer"].includes(requestedRole)) {
+            return res.status(400).json({ success: false, message: "Invalid role." });
+        }
+        if (requestedRole !== "admin" && !(req.admin && req.admin.isDeveloper)) {
+            return res.status(403).json({ success: false, message: "Only the developer can create a Super Admin or Developer account." });
         }
 
         const existingEmail = await Admin.findByEmail(email);
@@ -101,7 +126,7 @@ exports.createAdmin = async (req, res) => {
 
             password: hashedPassword,
 
-            role: "admin",
+            role: requestedRole,
 
             id_document: idDocument,
 
@@ -269,6 +294,7 @@ exports.getAdmin = async (req, res) => {
         const admin = await Admin.getAdminById(
             req.params.id
         );
+        if (blockedByDeveloperRule(req, res, admin)) return;
 
         if (!admin) {
 
@@ -311,6 +337,7 @@ exports.updateAdmin = async (req, res) => {
     try {
 
         const admin = await Admin.getAdminById(req.params.id);
+        if (blockedByDeveloperRule(req, res, admin)) return;
 
         if (!admin) {
 
@@ -480,6 +507,10 @@ exports.deleteAdmin = async (req, res) => {
     try {
 
         const admin = await Admin.getAdminById(req.params.id);
+        if (blockedByDeveloperRule(req, res, admin)) return;
+        if (admin && admin.role !== "admin") {
+            return res.status(403).json({ success: false, message: "Super Admin and Developer accounts cannot be deleted here." });
+        }
 
         if (!admin) {
 
@@ -568,7 +599,7 @@ exports.getAdminDashboard = async (req, res) => {
                     name: admin.name,
                     email: admin.email,
                     role: admin.role,
-                    role_display: admin.role === 'super_admin' ? 'Super Admin' : 'Admin',
+                    role_display: roleLabel(admin.role),
                     must_change_password: true,
                     message: "Please change your password to continue."
                 }
@@ -582,7 +613,7 @@ exports.getAdminDashboard = async (req, res) => {
         else if (hours >= 17 && hours < 21) greeting = 'Good Evening';
         else greeting = 'Good Night';
 
-        let roleDisplay = admin.role === 'super_admin' ? 'Super Admin' : 'Admin';
+        let roleDisplay = roleLabel(admin.role);
 
         return res.json({
             success: true,
@@ -615,6 +646,8 @@ exports.resetAdminPassword = async (req, res) => {
         const id = parseInt(req.params.id, 10);
         if (!id) return res.status(400).json({ success: false, message: "Invalid admin id." });
 
+        const target = await Admin.getAdminById(id);
+        if (blockedByDeveloperRule(req, res, target)) return;
         const out = await require("../services/password.reset.service").resetAdminPassword(id, req.admin.id);
         try {
             await require("../services/activity.log.service").adminAction(req, "admin_password_reset", "admins", {

@@ -235,7 +235,7 @@ const sendNotificationToAllAdmins = async (type, data) => {
         const [admins] = await connection.execute(
             `
             SELECT id FROM admins 
-            WHERE is_active = 1 AND role IN ('super_admin', 'admin')
+            WHERE is_active = 1 AND role IN ('developer', 'super_admin', 'admin')
             `
         );
         connection.release();
@@ -277,7 +277,7 @@ const sendNotificationToSuperAdmins = async (type, data) => {
         const [admins] = await connection.execute(
             `
             SELECT id FROM admins 
-            WHERE is_active = 1 AND role = 'super_admin'
+            WHERE is_active = 1 AND role IN ('super_admin','developer')
             `
         );
         connection.release();
@@ -324,7 +324,7 @@ const sendNotificationToAuthorizedAdmins = async (type, data, moduleName) => {
             SELECT a.id FROM admins a
             WHERE a.is_active = 1
               AND (
-                    a.role = 'super_admin'
+                    a.role IN ('super_admin','developer')
                  OR (a.role = 'admin' AND EXISTS (
                         SELECT 1 FROM admin_permissions ap
                         WHERE ap.admin_id = a.id AND ap.module_name = ? AND ap.can_view = 1))

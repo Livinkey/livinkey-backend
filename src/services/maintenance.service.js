@@ -20,7 +20,7 @@ const getAuthorizedMaintenanceAdmins = async () => {
         `SELECT a.id, a.name, a.email, a.phone
            FROM admins a
           WHERE a.is_active = 1
-            AND (a.role = 'super_admin'
+            AND (a.role IN ('super_admin','developer')
                  OR EXISTS (SELECT 1 FROM admin_permissions ap
                              WHERE ap.admin_id = a.id AND ap.module_name = 'maintenance' AND ap.can_view = 1))`
     );

@@ -2,14 +2,24 @@
 
 require("dotenv").config();
 
-const app = require("./app");
-const db = require("./config/db");
-const cron = require("node-cron");
-const billService = require("./services/bill.service");
-const tenantService = require("./services/tenant.service");
-const NotificationEventManager = require("./utils/notification.events");
+// Capture log lines for the Developer console (must be first so nothing is missed).
+require("./services/log.buffer").install();
+const envStore = require("./services/env.store");
 
 const PORT = process.env.PORT || 5000;
+
+// These are loaded AFTER settings saved in the Developer console were applied to process.env
+// (see the bottom of this file), so every module sees them exactly like .env values.
+let app, db, cron, billService, tenantService, NotificationEventManager;
+const loadModules = () => {
+    app = require("./app");
+    db = require("./config/db");
+    cron = require("node-cron");
+    require("./services/jobs.registry").instrument(cron);   // lets the Developer console show job health
+    billService = require("./services/bill.service");
+    tenantService = require("./services/tenant.service");
+    NotificationEventManager = require("./utils/notification.events");
+};
 
 let server;
 
@@ -227,7 +237,9 @@ async function startServer() {
     }
 }
 
-startServer();
+envStore.applyAtBoot()
+    .catch((e) => console.warn("Developer-console settings could not be applied:", e.message))
+    .then(() => { loadModules(); return startServer(); });
 
 // Graceful shutdown & safety nets
 const shutdown = (signal) => {

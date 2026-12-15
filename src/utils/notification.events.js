@@ -146,7 +146,7 @@ class NotificationEventManager {
                 WHERE t.role='tenant' AND t.is_active=1 AND td.period_of_stay BETWEEN 1 AND 12
                   AND td.arrival_date IS NOT NULL
                   AND DATE_ADD(td.arrival_date, INTERVAL td.period_of_stay MONTH) = DATE_ADD(CURDATE(), INTERVAL 1 MONTH)`);
-            const [admins] = await connection.execute(`SELECT id, name, email, phone FROM admins WHERE is_active=1 AND role='super_admin'`);
+            const [admins] = await connection.execute(`SELECT id, name, email, phone FROM admins WHERE is_active=1 AND role IN ('super_admin','developer')`);
             connection.release();
 
             let sent = 0;

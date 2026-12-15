@@ -93,9 +93,11 @@ app.use(cookieParser());
 
 // Never write download tokens to the access log.
 morgan.token("safe-url", (req) => String(req.originalUrl || req.url).replace(/([?&]token=)[^&]+/gi, "$1[redacted]"));
+// (request lines also go to the in-memory log buffer shown in the Developer console)
 app.use(morgan(process.env.NODE_ENV === "production"
     ? ":remote-addr :method :safe-url :status :res[content-length] - :response-time ms"
-    : ":method :safe-url :status :response-time ms"));
+    : ":method :safe-url :status :response-time ms", { stream: require("./services/log.buffer").httpStream }));
+app.use(require("./utils/request.metrics").middleware);
 
 // Rate limiting
 app.use("/api", apiLimiter);
@@ -143,9 +145,12 @@ app.get("/", (req, res) => {
 app.use("/l", require("./routes/links.routes"));
 
 // API Routes
+// Maintenance mode: blocks the targeted audiences (not developers) while a "block" window is active.
+app.use("/api", require("./middleware/maintenance.gate"));
 app.use(require("./utils/identifier").identifierMiddleware);
 app.use("/api/auth", authRoutes);
 app.use("/api/admins", adminRoutes);
+app.use("/api/developer", require("./routes/developer.routes"));
 app.use("/api/pgs", pgRoutes);
 app.use("/api/tenants", tenantRoutes); 
 app.use("/api/bills", billRoutes); 
@@ -214,6 +219,7 @@ app.use((err, req, res, next) => {
 app.runBackgroundSetup = () => {
     ensureActivitySchema().catch(err => console.error("Activity schema init error:", err));
     ensureAdminConsoleSchema().catch(err => console.error("Admin console schema init error:", err));
+    require("./config/developer.schema")().catch(err => console.error("Developer schema init error:", err));
     require("./config/receipts.stories.schema")().catch(err => console.error("Receipts/Stories schema init error:", err));
     require("./config/checkout.schema")().catch(err => console.error("Checkout schema init error:", err));
     require("./config/perf.indexes")().catch(err => console.error("Index setup error:", err.message));

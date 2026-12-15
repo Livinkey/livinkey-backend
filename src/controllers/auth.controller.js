@@ -132,7 +132,7 @@ exports.verifyOTP = async (req, res) => {
 
         await ActivityService.log(req, {
             actorType: "admin", actorName: admin.name,
-            actorPosition: admin.role === "super_admin" ? "Super Admin" : "Admin",
+            actorPosition: ActivityService.roleLabel(admin.role),
             action: "login", module: "auth", performedByAdminId: admin.id,
             metadata: { result: "success" }
         });
@@ -272,7 +272,7 @@ exports.verifyForgotPasswordOTP = async (req, res) => {
         if (!valid) {
             await ActivityService.log(req, {
                 actorType: "admin", actorName: admin.name,
-                actorPosition: admin.role === "super_admin" ? "Super Admin" : "Admin",
+                actorPosition: ActivityService.roleLabel(admin.role),
                 action: "login_failed", module: "auth", performedByAdminId: admin.id,
                 metadata: { result: "invalid_otp" }
             });

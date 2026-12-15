@@ -1,6 +1,6 @@
 const ActivityLog = require("../models/activity.log.model");
 
-const roleLabel = role => role === "super_admin" ? "Super Admin" : role === "admin" ? "Admin" : role === "guest" ? "Guest" : "Tenant";
+const roleLabel = role => role === "developer" ? "Developer" : role === "super_admin" ? "Super Admin" : role === "admin" ? "Admin" : role === "guest" ? "Guest" : "Tenant";
 
 const getRequestIp = req => {
     const forwarded = req.headers["x-forwarded-for"];
@@ -21,7 +21,7 @@ const log = async (req, data = {}) => {
                 actorName = rows[0]?.name || null;
             } catch (_) {}
         }
-        const actorPosition = data.actorPosition || (admin ? roleLabel(admin.role) : roleLabel(tenant?.role));
+        const actorPosition = data.actorPosition || (admin ? roleLabel(admin.realRole || admin.role) : roleLabel(tenant?.role));
         return await ActivityLog.create({
             ...data,
             actorType,

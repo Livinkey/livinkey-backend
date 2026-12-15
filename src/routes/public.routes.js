@@ -13,6 +13,21 @@ const medium = cacheJson({ ttlSeconds: 60, swrSeconds: 300 });
 // Public welcome message (No Auth)
 router.get("/welcome", medium, publicPGController.getWelcomeMessage);
 
+// Maintenance announcement / mode with countdown (set by the developer). Never cached.
+// GET /api/public/maintenance?audience=website|app|tenant|guest|admin
+router.get("/maintenance", async (req, res) => {
+    try {
+        const maintenance = require("../services/maintenance.mode.service");
+        const allowed = ["website", "app", "tenant", "guest", "admin"];
+        const audience = allowed.includes(String(req.query.audience)) ? String(req.query.audience) : null;
+        res.set("Cache-Control", "no-store");
+        res.json({ success: true, data: maintenance.publicView(await maintenance.getState(), audience) });
+    } catch (e) {
+        res.set("Cache-Control", "no-store");
+        res.json({ success: true, data: { server_time: Date.now(), active: null, upcoming: null } });
+    }
+});
+
 // Public website configuration (announcement, contact, maintenance flags)
 router.get("/site-config", medium, siteSettingsController.getPublicConfig);
 

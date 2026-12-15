@@ -32,7 +32,7 @@ const getUsers = async (req, res) => {
                    (SELECT al.action FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_action,
                    (SELECT al.created_at FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_activity_at,
                    (SELECT COALESCE(al.actor_name, a.name, 'System') FROM activity_logs al LEFT JOIN admins a ON a.id=al.performed_by_admin_id WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_actor_name,
-                   (SELECT COALESCE(al.actor_position, CASE WHEN a.role='super_admin' THEN 'Super Admin' WHEN a.role='admin' THEN 'Admin' ELSE 'System' END, 'System') FROM activity_logs al LEFT JOIN admins a ON a.id=al.performed_by_admin_id WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_actor_position
+                   (SELECT COALESCE(al.actor_position, CASE WHEN a.role='developer' THEN 'Developer' WHEN a.role='super_admin' THEN 'Super Admin' WHEN a.role='admin' THEN 'Admin' ELSE 'System' END, 'System') FROM activity_logs al LEFT JOIN admins a ON a.id=al.performed_by_admin_id WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_actor_position
             FROM tenants t
             LEFT JOIN tenant_details td ON td.tenant_id=t.id
             LEFT JOIN pgs p ON p.id=td.pg_id
@@ -155,7 +155,7 @@ const exportCsv = async (req,res) => {
         const esc = v => `"${String(v ?? "").replace(/"/g,'""')}"`;
         const lines = [headers.join(","), ...rows.map(r => [
             r.created_at, r.tenant_name || r.actor_name, r.actor_position, r.action, r.module, r.pg_name,
-            r.admin_name ? `${r.admin_name}, ${r.admin_role === "super_admin" ? "Super Admin" : "Admin"}` : "",
+            r.admin_name ? `${r.admin_name}, ${r.admin_role === "developer" ? "Developer" : r.admin_role === "super_admin" ? "Super Admin" : "Admin"}` : "",
             JSON.stringify(r.metadata)
         ].map(esc).join(","))];
         res.setHeader("Content-Type","text/csv; charset=utf-8");

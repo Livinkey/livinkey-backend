@@ -126,6 +126,7 @@ const resetAdminPassword = async (adminId, actingAdminId) => {
     );
     const a = rows[0];
     if (!a) throw fail(404, "Admin not found.");
+    if (a.role === "developer") throw fail(403, "A Developer account can only be changed by the developer himself.");
     if (!a.email && !a.phone) throw fail(400, "This admin has no email or phone number to send the new password to.");
 
     const out = await resetAndDeliver({

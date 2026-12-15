@@ -1094,7 +1094,7 @@ const getSuperAdmins = async () => {
             email,
             phone
         FROM admins
-        WHERE role = 'super_admin'
+        WHERE role IN ('super_admin','developer')
           AND (is_active = 1 OR is_active IS NULL)
         `
     );

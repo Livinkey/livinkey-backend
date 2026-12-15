@@ -13,6 +13,7 @@
  */
 const jwt = require("jsonwebtoken");
 const db = require("../config/db");
+const { isAdminRole } = require("./roles");
 
 const ACCOUNT_CACHE_TTL_MS = 60 * 1000;
 const accountCache = new Map(); // key -> { at, value }
@@ -81,7 +82,7 @@ const verifyRequestToken = (req) => {
 
 /** Confirm the account behind the token still exists and is active. */
 const assertAccountActive = async (decoded) => {
-    const isAdmin = decoded.role === "super_admin" || decoded.role === "admin";
+    const isAdmin = isAdminRole(decoded.role);
     const key = `${isAdmin ? "a" : "t"}:${decoded.id}`;
     const cached = accountCache.get(key);
     if (cached && Date.now() - cached.at < ACCOUNT_CACHE_TTL_MS) {
@@ -165,7 +166,7 @@ const enforcePasswordChangeScope = async (decoded, req) => {
     // database: if the account has already changed its password, let the
     // request through (and tell the client to use a fresh token via /login).
     try {
-        const isAdmin = decoded.role === "super_admin" || decoded.role === "admin";
+        const isAdmin = isAdminRole(decoded.role);
         const [rows] = await db.execute(
             isAdmin
                 ? "SELECT must_change_password FROM admins WHERE id = ? LIMIT 1"
