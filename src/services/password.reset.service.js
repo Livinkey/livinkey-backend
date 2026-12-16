@@ -18,7 +18,7 @@ const messagingService = require("./messaging.service");
 const mailService = require("./mail.service");
 const attemptGuard = require("../utils/attempt.guard");
 const { invalidateAccount } = require("../utils/auth.core");
-const { ADMIN_URL, APP_STORE_URL } = require("../utils/links");
+const { ADMIN_URL, appDownloadLink } = require("../utils/links");
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -109,10 +109,10 @@ const resetTenantPassword = async (tenantId) => {
     const kind = t.role === "guest" ? "guest" : "tenant";
     const out = await resetAndDeliver({
         table: "tenants", isAdmin: false, row: t, userType: kind,
-        loginId: t.email, loginUrl: APP_STORE_URL,
+        loginId: t.email, loginUrl: appDownloadLink("password_reset"),
         title: "Your Livinkey password was reset",
         body: (pw) => `A Livinkey administrator has reset your password.\n\nSign in with your phone number or email:\n• Email: ${t.email}\n• Phone: ${t.country_code || ""} ${t.phone || ""}\n• Temporary password: ${pw}\n\nYou will be asked to set a new password the first time you sign in. Never share your password with anyone.`,
-        richEmail: (pw) => mailService.sendPasswordResetByAdminEmail(t.email, t.full_name, t.email, pw, APP_STORE_URL),
+        richEmail: (pw) => mailService.sendPasswordResetByAdminEmail(t.email, t.full_name, t.email, pw, appDownloadLink("password_reset", "email")),
     });
     return { id: t.id, name: t.full_name, role: kind, ...out };
 };

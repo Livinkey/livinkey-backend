@@ -45,7 +45,10 @@ const CATALOG = [
     E("PUBLIC_API_URL", G.url, "Public API address", "Base address of this API as the outside world sees it. Used to build smart links and webhook addresses.", { type: "url", example: "https://api.livinkey.com", apply: "restart" }),
     E("WEBSITE_URL", G.url, "Website address", "Public Livinkey website, used in messages and e-mails.", { type: "url", apply: "restart" }),
     E("ADMIN_URL", G.url, "Admin panel address", "Where admins log in. Used in welcome and password-reset messages.", { type: "url", apply: "restart" }),
-    E("APP_STORE_URL", G.url, "App download link", "Play Store / App Store link sent to tenants in welcome messages.", { type: "url", apply: "restart" }),
+    E("APP_DOWNLOAD_URL", G.url, "App download link (all devices)", "The ONE link sent in welcome, password-reset and bill messages. Leave empty to use your website's /app.html page, which opens the App Store on iPhone/iPad and Google Play on Android.", { type: "url", example: "https://livinkey.com/app.html", apply: "restart" }),
+    E("PLAY_STORE_URL", G.url, "Google Play link", "Android store page (also the fallback when the app is missing). Falls back to the old APP_STORE_URL value.", { type: "url", apply: "restart" }),
+    E("IOS_STORE_URL", G.url, "App Store link", "iPhone / iPad store page, used when the app is not installed.", { type: "url", apply: "restart" }),
+    E("APP_STORE_URL", G.url, "Google Play link (old name)", "Kept for compatibility: now only used as the Google Play link. Messages use the all-devices link above.", { type: "url", apply: "restart" }),
 
     // ---------------- E-mail
     E("EMAIL_HOST", G.mail, "SMTP host", "Mail server address, e.g. smtp.gmail.com or smtp.zoho.com."),

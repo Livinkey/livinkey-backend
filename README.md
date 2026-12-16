@@ -30,7 +30,7 @@ All settings come from environment variables. `.env.example` lists every key wit
 
 - **Database** – `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_POOL_LIMIT`
 - **Security** – `JWT_SECRET`, `JWT_EXPIRES_IN`, `CORS_ORIGINS`
-- **Public URLs** – `PUBLIC_API_URL`, `WEBSITE_URL`, `ADMIN_URL`, `APP_STORE_URL`
+- **Public URLs** – `PUBLIC_API_URL`, `WEBSITE_URL`, `ADMIN_URL`, `APP_DOWNLOAD_URL` (the single device-aware app link; defaults to `WEBSITE_URL/app.html`), `PLAY_STORE_URL`, `IOS_STORE_URL`
 - **E-mail** – `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS`
 - **Cloudinary** – `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
 - **Push** – `ENABLE_PUSH_NOTIFICATIONS`, `FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT_JSON`

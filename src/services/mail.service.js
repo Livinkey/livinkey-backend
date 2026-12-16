@@ -1,4 +1,4 @@
-const { WEBSITE_URL, APP_STORE_URL } = require("../utils/links");
+const { WEBSITE_URL, appDownloadLink } = require("../utils/links");
 const transporter = require("../config/mail");
 const { 
     buildEmailTemplate, 
@@ -90,6 +90,8 @@ const sendWelcomeTenantEmail = async (email, name, role, password, pgName = null
         headerIcon: '🏠',
         headerLabel: 'Livinkey',
         headerColor: '#92C24A',
+        buttonUrl: appDownloadLink('welcome', 'email'),
+        buttonText: 'Download the Livinkey app',
         alertMessage: `Download the Livinkey app to access your account, view your property details, and manage your stay.`,
         alertColor: '#92C24A',
         footerText: 'This is an automated message, please do not reply.'
@@ -117,6 +119,8 @@ const sendWelcomeGuestEmail = async (email, guestName, nationality, country_code
         headerIcon: '🎉',
         headerLabel: 'Livinkey',
         headerColor: '#92C24A',
+        buttonUrl: appDownloadLink('welcome', 'email'),
+        buttonText: 'Download the Livinkey app',
         alertMessage: 'Login to your account to explore PGs, view ratings, and find the perfect place to stay.',
         alertColor: '#92C24A',
         footerText: 'This is an automated message, please do not reply.'
@@ -554,7 +558,7 @@ const sendPaymentLinkEmail = async (email, tenantName, billData, paymentOptions,
                         <p style="color: #4a5568; font-size: 13px; margin: 0 0 14px 0;">
                             Open the app, go to <strong>Payments</strong> and tap <strong>Pay now</strong> to pay with PhonePe, Google Pay, Paytm or any UPI app.
                         </p>
-                        <a href="${APP_STORE_URL}" target="_blank" style="display: inline-block; background: #92C24A; color: #000000; padding: 10px 22px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 14px;">
+                        <a href="${appDownloadLink("bill_email", "email")}" target="_blank" style="display: inline-block; background: #92C24A; color: #000000; padding: 10px 22px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 14px;">
                             Open Livinkey
                         </a>
                     </td>

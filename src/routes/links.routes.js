@@ -5,7 +5,7 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
 const links = require("../services/links.service");
-const { APP_STORE_URL, WEBSITE_URL } = require("../utils/links");
+const { PLAY_STORE_URL, IOS_STORE_URL, WEBSITE_URL, appDownloadLink } = require("../utils/links");
 
 const router = express.Router();
 router.use(rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false }));
@@ -28,7 +28,12 @@ h1{font-size:20px;margin:10px 0 6px}p{color:#b5b5b5;line-height:1.55;margin:6px 
 </style></head><body><div class="card"><div class="brand">Livinkey</div>${body}</div>${script}</body></html>`;
 
 const intentUrl = (target) =>
-    `intent://open?t=${encodeURIComponent(target)}#Intent;scheme=livinkey;package=${PACKAGE};S.browser_fallback_url=${encodeURIComponent(APP_STORE_URL)};end`;
+    `intent://open?t=${encodeURIComponent(target)}#Intent;scheme=livinkey;package=${PACKAGE};S.browser_fallback_url=${encodeURIComponent(PLAY_STORE_URL)};end`;
+
+// iPhone / iPad: open the app through its own URL scheme (same scheme + path the Android intent uses)
+const iosSchemeUrl = (target) => `livinkey://open?t=${encodeURIComponent(target)}`;
+// Embed a value inside an inline <script> safely
+const js = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
 
 router.get("/:code", async (req, res) => {
     res.set({
@@ -43,7 +48,7 @@ router.get("/:code", async (req, res) => {
             return res.status(link ? 410 : 404).send(page({
                 title: "Link expired",
                 body: `<h1>This link is no longer active</h1><p>For your security, links expire after a while. Open the Livinkey app to continue.</p>
-                <a class="btn primary" href="${esc(APP_STORE_URL)}">Open Livinkey on Play Store</a><a class="btn ghost" href="${esc(WEBSITE_URL)}">livinkey.com</a>`,
+                <a class="btn primary" href="${esc(appDownloadLink("expired_link", "landing"))}">Get the Livinkey app</a><a class="btn ghost" href="${esc(WEBSITE_URL)}">livinkey.com</a>`,
             }));
         }
         await links.markUsed(link.code);
@@ -65,13 +70,17 @@ router.get("/:code", async (req, res) => {
 
         const body = `${payBlock || `<h1>${esc(p.title || "Opening Livinkey…")}</h1><p>${esc(p.subtitle || "If the app does not open automatically, tap the button below.")}</p>`}
             <a class="btn ${payBlock ? "ghost" : "primary"}" id="open" href="${isAndroid ? esc(intentUrl(target)) : "#"}">Open in Livinkey app</a>
-            <a class="btn ghost" href="${esc(APP_STORE_URL)}">Get the app</a>
+            <a class="btn ghost" id="get" href="${esc(appDownloadLink("open_link", "landing"))}">Get the app</a>
             <div class="small">Never share this page or your login details with anyone.</div>`;
 
         // Auto-open the app straight away unless this page is a payment page the person should read.
-        const script = isAndroid && link.target !== "pay"
+        const androidScript = isAndroid && link.target !== "pay"
             ? `<script>setTimeout(function(){location.href=${JSON.stringify(intentUrl(target))}},350)</script>`
             : "";
+        // iPhone / iPad (incl. iPadOS, which reports itself as a Mac): the button was a dead "#" link before.
+        // Tapping it opens the app; if the app did not take over within ~2s (not installed) go to the App Store.
+        const iosScript = `<script>(function(){var ua=navigator.userAgent||"";var ios=/iPhone|iPad|iPod/i.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);if(!ios)return;var b=document.getElementById("open");if(!b)return;b.setAttribute("href",${js(iosSchemeUrl(target))});b.addEventListener("click",function(){setTimeout(function(){if(!document.hidden)location.href=${js(IOS_STORE_URL)};},2000);});})();</script>`;
+        const script = isAndroid ? androidScript : iosScript;
         res.send(page({ title: p.title || "Open Livinkey", body, script }));
     } catch (e) {
         console.error("[links] landing failed:", e.message);

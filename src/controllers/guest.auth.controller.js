@@ -119,7 +119,7 @@ exports.register = async (req, res) => {
                 userType: "guest", phone, countryCode: country_code, email, name: full_name,
                 type: "custom", title: "Welcome to Livinkey",
                 body: `Hello ${full_name}, your Livinkey guest account has been created. You can sign in with your email or phone number and your password.`,
-                link: { url: require("../utils/links").APP_STORE_URL, label: "Get the app" },
+                link: { url: require("../utils/links").appDownloadLink("welcome"), label: "Download the app" },
                 richEmail: () => sendWelcomeGuestEmail(email, full_name, nationality, country_code, phone),
             });
         } catch (emailError) {

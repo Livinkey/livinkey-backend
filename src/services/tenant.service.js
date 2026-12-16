@@ -405,7 +405,7 @@ const createTenant = async (tenantData, files = {}) => {
                 sensitive: true,
                 previewText: "Welcome to Livinkey - login details sent",
                 title: "Welcome to Livinkey",
-                body: `Your Livinkey account is ready.\n\nSign in with your phone number or email:\n• Email: ${tenantData.email}\n• Phone: ${tenantData.phone}\n• Temporary password: ${plainPassword}\n\nYou will be asked to set a new password the first time you sign in. Never share your password with anyone.\n\nDownload the app: ${require("../utils/links").APP_STORE_URL}`,
+                body: `Your Livinkey account is ready.\n\nSign in with your phone number or email:\n• Email: ${tenantData.email}\n• Phone: ${tenantData.phone}\n• Temporary password: ${plainPassword}\n\nYou will be asked to set a new password the first time you sign in. Never share your password with anyone.\n\nDownload the app: ${require("../utils/links").appDownloadLink("welcome")}`,
                 richEmail: () => sendWelcomeTenantEmail(
                     tenantData.email, tenantData.full_name, tenantData.role, plainPassword, pgName, roomNumber
                 ),
