@@ -193,7 +193,7 @@ exports.clearCaches = async (req, res) => {
 };
 
 // ============================================================ website theme
-// Normal / Winter look of the public website. Developer-only (route is behind developerOnly).
+// Normal / Winter / Christmas look of the public website. Developer-only (route is behind developerOnly).
 exports.themeGet = async (req, res) => {
     try {
         const SiteSettings = require("../models/site.settings.model");

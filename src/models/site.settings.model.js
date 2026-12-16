@@ -142,9 +142,9 @@ async function updateWebsiteSettings(values, updatedBy = null) {
 // Website theme (developer-only; deliberately NOT part of WEBSITE_FIELDS,
 // so the normal "Website control" save can never change it)
 // ============================================================
-const THEME_KEY = "site_theme";           // "normal" | "winter"
+const THEME_KEY = "site_theme";           // "normal" | "winter" | "christmas"
 const SNOW_KEY  = "site_theme_snow";      // "off" | "light" | "normal" | "heavy"
-const THEMES = ["normal", "winter"];
+const THEMES = ["normal", "winter", "christmas"];
 const SNOW_LEVELS = ["off", "light", "normal", "heavy"];
 
 async function getTheme() {
