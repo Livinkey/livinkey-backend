@@ -245,8 +245,14 @@ const buildReceiptPdf = (receipt, settings = {}) => {
     const boxW = 222, boxH = 48;
     pdf.rect(L, sigTop, boxW, boxH, { stroke: "#000", lineWidth: lineW });
     pdf.rect(R - boxW, sigTop, boxW, boxH, { stroke: "#000", lineWidth: lineW });
-    if (set.signature_jpeg) {
-        try { pdf.image(PdfDoc.jpeg(set.signature_jpeg), L + 4, sigTop + 3, boxW - 8, boxH - 6); } catch (_) { /* unreadable signature: leave the box empty */ }
+    // The saved signature is already cropped to this box's shape (see SIGNATURE_BOX in the admin settings),
+    // so it is drawn edge to edge inside a 4pt / 3pt margin. PNG keeps a transparent background.
+    const sigBuf = set.signature_image || set.signature_jpeg;
+    if (sigBuf) {
+        try {
+            const isPng = sigBuf[0] === 0x89 && sigBuf[1] === 0x50;
+            pdf.image(isPng ? PdfDoc.png(sigBuf) : PdfDoc.jpeg(sigBuf), L + 4, sigTop + 3, boxW - 8, boxH - 6);
+        } catch (_) { /* unreadable signature: leave the box empty */ }
     }
     pdf.text(set.signatory_label, L, sigTop + boxH + 5, { size: 9.5, bold: true, align: "center", width: boxW });
     pdf.text(set.tenant_label, R - boxW, sigTop + boxH + 5, { size: 9.5, bold: true, align: "center", width: boxW });

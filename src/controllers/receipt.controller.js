@@ -5,6 +5,7 @@
 const jwt = require("jsonwebtoken");
 const db = require("../config/db");
 const { buildReceiptPdf, normalizeReceipt, DEFAULTS } = require("../services/receipt.pdf");
+const PdfDoc = require("../utils/pdf.writer");
 const { normalizePhone, maskPhone } = require("../utils/phone");
 const { API_URL } = require("../utils/links");
 
@@ -26,6 +27,9 @@ const clean = (v, n) => { const s = String(v ?? "").trim(); return s ? s.slice(0
 const todayIso = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.APP_TIMEZONE || "Asia/Kolkata" }).format(new Date());
 
 // ------------------------------------------------------------------ settings
+// Size of the admin-signature box on the printed receipt (points). The admin settings crop to this exact shape.
+const SIGNATURE_BOX = { width: 214, height: 42 };
+const sigMime = (b64) => (String(b64).startsWith("iVBOR") ? "image/png" : "image/jpeg");
 const loadSettings = async () => {
     const [[row]] = await db.query("SELECT * FROM receipt_settings WHERE id = 1");
     const r = row || {};
@@ -37,6 +41,7 @@ const loadSettings = async () => {
         terms: r.terms ? String(r.terms).split(/\r?\n/).map((t) => t.trim()).filter(Boolean) : DEFAULTS.terms,
         signatory_label: r.signatory_label || DEFAULTS.signatory_label,
         signature_jpeg: sig,
+        signature_image: sig,
         has_signature: !!sig,
         next_number: r.next_number || null,
     };
@@ -45,9 +50,10 @@ const loadSettings = async () => {
 const getSettings = async (req, res) => {
     try {
         const s = await loadSettings();
-        const { signature_jpeg, ...safe } = s;
+        const { signature_jpeg, signature_image, ...safe } = s;
         const [[row]] = await db.query("SELECT signature_b64 FROM receipt_settings WHERE id = 1");
-        return ok(res, { ...safe, signature_data_url: row?.signature_b64 ? `data:image/jpeg;base64,${row.signature_b64}` : null, defaults: { ...DEFAULTS } });
+        return ok(res, { ...safe, signature_data_url: row?.signature_b64 ? `data:${sigMime(row.signature_b64)};base64,${row.signature_b64}` : null,
+            signature_box: SIGNATURE_BOX, defaults: { ...DEFAULTS } });
     } catch (e) { console.error("receipt settings:", e.message); return fail(res, 500, "Could not load receipt settings."); }
 };
 
@@ -64,11 +70,13 @@ const saveSettings = async (req, res) => {
         if ("signature_data_url" in b) {
             if (!b.signature_data_url) put("signature_b64", null);
             else {
-                const m = /^data:image\/jpe?g;base64,([A-Za-z0-9+/=]+)$/.exec(String(b.signature_data_url));
-                if (!m) return fail(res, 400, "The signature must be a JPEG image.");
+                const m = /^data:image\/(?:jpe?g|png);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.signature_data_url));
+                if (!m) return fail(res, 400, "The signature must be a PNG or JPEG image.");
                 const buf = Buffer.from(m[1], "base64");
-                if (buf.length < 100 || buf[0] !== 0xff || buf[1] !== 0xd8) return fail(res, 400, "That signature image is not a valid JPEG.");
-                if (buf.length > 200 * 1024) return fail(res, 400, "The signature image is too large (max 200 KB).");
+                const isJpg = buf[0] === 0xff && buf[1] === 0xd8, isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+                if (buf.length < 100 || !(isJpg || isPng)) return fail(res, 400, "That signature image is not a valid PNG or JPEG.");
+                if (buf.length > 400 * 1024) return fail(res, 400, "The signature image is too large (max 400 KB).");
+                try { if (isPng) PdfDoc.png(buf); else PdfDoc.jpeg(buf); } catch (err) { return fail(res, 400, `That signature image cannot be used on a receipt: ${err.message}.`); }
                 put("signature_b64", m[1]);
             }
         }

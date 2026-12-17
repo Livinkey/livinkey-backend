@@ -1,5 +1,5 @@
 /**
- * Tiny dependency-free PDF writer (A4, standard Helvetica fonts, JPEG images).
+ * Tiny dependency-free PDF writer (A4, standard Helvetica fonts, JPEG and PNG images).
  * Enough for receipts / statements: text, lines, rectangles, vector paths, images, clickable links.
  *
  * Coordinates use a TOP-LEFT origin in points (1pt = 1/72in), like a screen: y grows downwards.
@@ -181,6 +181,52 @@ class PdfDoc {
         throw new Error("Could not read the JPEG size");
     }
 
+    /**
+     * Parse a PNG (8-bit gray / gray+alpha / RGB / RGBA, not interlaced) into an image image() understands.
+     * Transparency is kept (soft mask), so a signature with no background prints as ink only.
+     */
+    static png(buf) {
+        const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(SIG)) throw new Error("Not a PNG image");
+        let i = 8, w = 0, h = 0, depth = 0, ctype = -1, interlace = 0; const idat = [];
+        while (i + 8 <= buf.length) {
+            const len = buf.readUInt32BE(i), type = buf.toString("latin1", i + 4, i + 8), body = buf.subarray(i + 8, i + 8 + len);
+            if (type === "IHDR") { w = body.readUInt32BE(0); h = body.readUInt32BE(4); depth = body[8]; ctype = body[9]; interlace = body[12]; }
+            else if (type === "IDAT") idat.push(body);
+            else if (type === "IEND") break;
+            i += 12 + len;
+        }
+        if (!w || !h || w * h > 12e6) throw new Error("Unsupported PNG size");
+        if (depth !== 8 || ![0, 2, 4, 6].includes(ctype) || interlace) throw new Error("Only 8-bit, non-interlaced PNG images are supported");
+        const ch = { 0: 1, 2: 3, 4: 2, 6: 4 }[ctype];
+        const raw = zlib.inflateSync(Buffer.concat(idat));
+        const stride = w * ch;
+        if (raw.length < (stride + 1) * h) throw new Error("Damaged PNG image");
+        const px = Buffer.alloc(stride * h);
+        for (let y = 0; y < h; y++) {
+            const f = raw[y * (stride + 1)], src = y * (stride + 1) + 1, dst = y * stride;
+            for (let x = 0; x < stride; x++) {
+                const a = x >= ch ? px[dst + x - ch] : 0;
+                const b = y ? px[dst - stride + x] : 0;
+                const c = (x >= ch && y) ? px[dst - stride + x - ch] : 0;
+                let v = raw[src + x];
+                if (f === 1) v += a;
+                else if (f === 2) v += b;
+                else if (f === 3) v += (a + b) >> 1;
+                else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); }
+                else if (f !== 0) throw new Error("Damaged PNG image");
+                px[dst + x] = v & 255;
+            }
+        }
+        const comps = (ctype === 0 || ctype === 4) ? 1 : 3, hasAlpha = ctype === 4 || ctype === 6;
+        const color = Buffer.alloc(w * h * comps), alpha = hasAlpha ? Buffer.alloc(w * h) : null;
+        for (let n = 0; n < w * h; n++) {
+            for (let k = 0; k < comps; k++) color[n * comps + k] = px[n * ch + k];
+            if (alpha) alpha[n] = px[n * ch + comps];
+        }
+        return { kind: "png", w, h, comps, color: zlib.deflateSync(color), alpha: alpha ? zlib.deflateSync(alpha) : null };
+    }
+
     /** Draw a parsed JPEG. Give `w` (height follows the aspect ratio) and/or `h`; the image is fitted inside both. */
     image(img, x, y, w = 0, h = 0) {
         let dw = w, dh = h;
@@ -205,6 +251,11 @@ class PdfDoc {
         const f3 = add(Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"));
 
         const imageIds = this.images.map((im) => {
+            if (im.kind === "png") {
+                const maskId = im.alpha ? add(Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${im.alpha.length} >>\nstream\n`), im.alpha, Buffer.from("\nendstream")])) : 0;
+                const hd = Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${im.comps === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /FlateDecode ${maskId ? `/SMask ${maskId} 0 R ` : ""}/Length ${im.color.length} >>\nstream\n`);
+                return add(Buffer.concat([hd, im.color, Buffer.from("\nendstream")]));
+            }
             const head = Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${im.comps === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.data.length} >>\nstream\n`);
             return add(Buffer.concat([head, im.data, Buffer.from("\nendstream")]));
         });
