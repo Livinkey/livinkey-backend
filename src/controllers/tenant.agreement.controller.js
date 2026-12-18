@@ -48,7 +48,7 @@ exports.downloadAcceptedAgreement = async (req, res) => {
     const current = await agreementService.getTenantAgreement(tenantId);
     if (!current) return res.status(404).json({ success: false, message: 'Tenant not found.' });
     if (!current.accepted) return res.status(404).json({ success: false, message: 'No current accepted agreement is available for this tenant.' });
-    const [rows] = await db.execute(`SELECT a.agreement_text, a.accepted_at, t.full_name, t.email, t.phone, t.country_code, t.parent_phone, t.gender, t.nationality, td.residency, td.aadhaar_id, td.c_form_number, td.period_of_stay, td.arrival_date, td.rent, td.security_fee, td.payment_date, p.name AS pg_name, r.room_number FROM tenant_agreement_acceptances a JOIN tenants t ON t.id=a.tenant_id LEFT JOIN tenant_details td ON td.tenant_id=t.id LEFT JOIN pgs p ON p.id=td.pg_id LEFT JOIN rooms r ON r.id=td.room_id WHERE a.tenant_id=? AND a.agreement_hash=? LIMIT 1`, [tenantId, current.hash]);
+    const [rows] = await db.execute(`SELECT a.agreement_text, a.accepted_at, t.full_name, t.email, t.phone, t.country_code, t.parent_phone, t.gender, t.nationality, td.residency, td.aadhaar_id, td.c_form_number, td.period_of_stay, td.arrival_date, td.rent, td.security_fee, td.payment_date, td.pg_id, p.name AS pg_name, r.room_number FROM tenant_agreement_acceptances a JOIN tenants t ON t.id=a.tenant_id LEFT JOIN tenant_details td ON td.tenant_id=t.id LEFT JOIN pgs p ON p.id=td.pg_id LEFT JOIN rooms r ON r.id=td.room_id WHERE a.tenant_id=? AND a.agreement_hash=? LIMIT 1`, [tenantId, current.hash]);
     if (!rows.length) return res.status(404).json({ success: false, message: 'Current accepted agreement record not found.' });
     const row = rows[0];
     const acceptedAt = row.accepted_at ? new Date(row.accepted_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'Not recorded';
@@ -64,6 +64,33 @@ exports.downloadAcceptedAgreement = async (req, res) => {
       const logoHex = fs.readFileSync(logoPath).toString('hex').toUpperCase() + '>';
       logoId = add(`<< /Type /XObject /Subtype /Image /Width 200 /Height 60 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length ${logoHex.length} >>\nstream\n${logoHex}\nendstream`);
     }
+    // Default signature of the owner / manager of THIS tenant's PG (set by the admin in PG management).
+    // PNG keeps its transparent background (soft mask); a missing or unreadable signature just leaves the line empty.
+    let sigId = null; let sigDims = null;
+    try {
+      const sigBuf = await require('../services/pg.signature.service').getBuffer(row.pg_id);
+      if (sigBuf) {
+        const PdfDoc = require('../utils/pdf.writer');
+        const hex = (b) => b.toString('hex').toUpperCase() + '>';
+        if (sigBuf[0] === 0x89 && sigBuf[1] === 0x50) {
+          const im = PdfDoc.png(sigBuf);
+          let mask = '';
+          if (im.alpha) {
+            const ah = hex(im.alpha);
+            const maskId = add(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /Length ${ah.length} >>\nstream\n${ah}\nendstream`);
+            mask = `/SMask ${maskId} 0 R `;
+          }
+          const ch = hex(im.color);
+          sigId = add(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${im.comps === 1 ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] ${mask}/Length ${ch.length} >>\nstream\n${ch}\nendstream`);
+          sigDims = { w: im.w, h: im.h };
+        } else {
+          const im = PdfDoc.jpeg(sigBuf);
+          const jh = hex(im.data);
+          sigId = add(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /${im.comps === 1 ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length ${jh.length} >>\nstream\n${jh}\nendstream`);
+          sigDims = { w: im.w, h: im.h };
+        }
+      }
+    } catch (sigErr) { console.warn('Agreement PDF: PG signature skipped:', sigErr.message); sigId = null; sigDims = null; }
     const pages = [];
     const line = (x1,y1,x2,y2,weight=1) => `0.12 G ${weight} w ${x1} ${y1} m ${x2} ${y2} l S\n`;
     const rect = (x,y,w,h,weight=1) => `0.12 G ${weight} w ${x} ${y} ${w} ${h} re S\n`;
@@ -144,6 +171,13 @@ exports.downloadAcceptedAgreement = async (req, res) => {
     st += line(42,61,195,61,1.2);
     st += line(220,61,373,61,1.2);
     st += line(398,61,553,61,1.2);
+    if (sigId && sigDims) {
+      // fitted inside the 155 x 40 pt area above the owner/manager line, centred, keeping its proportions
+      const maxW = 150, maxH = 38, k = Math.min(maxW / sigDims.w, maxH / sigDims.h);
+      const dw = (sigDims.w * k).toFixed(2), dh = (sigDims.h * k).toFixed(2);
+      const dx = (398 + (155 - sigDims.w * k) / 2).toFixed(2);
+      st += `q ${dw} 0 0 ${dh} ${dx} 65 cm /Sig Do Q\n`;
+    }
     st += txt(55,47,7.4,'Signature of Tenant',true);
     st += txt(232,47,7.4,'Signature of Tenant',true);
     st += txt(412,47,7.4,'Signature of Owner/Manager',true);
@@ -152,7 +186,8 @@ exports.downloadAcceptedAgreement = async (req, res) => {
     const pageIds = [];
     for (const stream of pages) {
       const contentId = add(`<< /Length ${Buffer.byteLength(stream,'binary')} >>\nstream\n${stream}endstream`);
-      const xobj = logoId ? ` /XObject << /Logo ${logoId} 0 R >>` : '';
+      const xo = [logoId ? `/Logo ${logoId} 0 R` : '', sigId ? `/Sig ${sigId} 0 R` : ''].filter(Boolean).join(' ');
+      const xobj = xo ? ` /XObject << ${xo} >>` : '';
       pageIds.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${fontId} 0 R /F2 ${boldFontId} 0 R >>${xobj} >> /Contents ${contentId} 0 R >>`));
     }
     objects[catalogId-1]=`<< /Type /Catalog /Pages ${pagesId} 0 R >>`;

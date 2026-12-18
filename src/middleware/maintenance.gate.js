@@ -11,6 +11,7 @@ const maintenance = require("../services/maintenance.mode.service");
 
 const ALWAYS = [
     /^\/api\/public\/maintenance\/?$/,
+    /^\/api\/public\/(app-config|app-theme-assets)(\/|$)/,   // theme must never break the app, even while blocked
     /^\/api\/webhooks\//,
     /^\/api\/payments\/(webhook|callback)/,
     /^\/api\/developer(\/|$)/,           // protected by its own developer-only guard

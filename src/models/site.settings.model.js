@@ -180,7 +180,75 @@ async function setTheme({ theme, snow }, updatedBy = null) {
     await put(SNOW_KEY, snow);
   }
   invalidatePublicCache();
+  invalidateAppCache();
   return getTheme();
+}
+
+// ============================================================
+// Mobile app theme + app icon (developer-only, like the website theme)
+//   app_theme_mode : "same" (follow the website theme) | "manual"
+//   app_theme      : used when mode = manual
+//   app_theme_snow : snow level when mode = manual
+//   app_icon       : launcher icon the app switches to (icons are bundled inside the app build)
+//   app_theme_message : optional greeting shown once in the app (max 80 chars)
+// ============================================================
+const APP_MODE_KEY = "app_theme_mode", APP_THEME_KEY = "app_theme", APP_SNOW_KEY = "app_theme_snow", APP_ICON_KEY = "app_icon", APP_MSG_KEY = "app_theme_message";
+const APP_MODES = ["same", "manual"];
+const APP_ICONS = ["default", "christmas", "winter", "ramadan", "eid"];
+const APP_KEYS = [APP_MODE_KEY, APP_THEME_KEY, APP_SNOW_KEY, APP_ICON_KEY, APP_MSG_KEY];
+const DEFAULT_GREETING = { normal: "", winter: "Stay warm this winter from all of us at Livinkey", christmas: "Merry Christmas & Happy New Year from Livinkey!" };
+
+async function getAppTheme() {
+  const [rows] = await db.execute(
+    `SELECT setting_key, setting_value, updated_at, updated_by FROM site_settings WHERE setting_key IN (?, ?, ?, ?, ?)`, APP_KEYS);
+  const map = {}; let at = null, by = null;
+  for (const r of rows) {
+    map[r.setting_key] = r.setting_value;
+    if (!at || new Date(r.updated_at) > new Date(at)) { at = r.updated_at; by = r.updated_by; }
+  }
+  return {
+    mode: APP_MODES.includes(map[APP_MODE_KEY]) ? map[APP_MODE_KEY] : "same",
+    theme: THEMES.includes(map[APP_THEME_KEY]) ? map[APP_THEME_KEY] : "normal",
+    snow: SNOW_LEVELS.includes(map[APP_SNOW_KEY]) ? map[APP_SNOW_KEY] : "normal",
+    icon: APP_ICONS.includes(map[APP_ICON_KEY]) ? map[APP_ICON_KEY] : "default",
+    message: map[APP_MSG_KEY] == null ? "" : String(map[APP_MSG_KEY]),
+    updated_at: at, updated_by: by,
+  };
+}
+
+async function setAppTheme({ mode, theme, snow, icon, message }, updatedBy = null) {
+  const bad = (m) => Object.assign(new Error(m), { status: 400 });
+  const put = (key, value) => db.execute(
+    `INSERT INTO site_settings (setting_key, setting_value, updated_by) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`, [key, String(value), updatedBy]);
+  if (typeof mode !== "undefined") { if (!APP_MODES.includes(mode)) throw bad("mode must be one of: " + APP_MODES.join(", ")); await put(APP_MODE_KEY, mode); }
+  if (typeof theme !== "undefined") { if (!THEMES.includes(theme)) throw bad("theme must be one of: " + THEMES.join(", ")); await put(APP_THEME_KEY, theme); }
+  if (typeof snow !== "undefined") { if (!SNOW_LEVELS.includes(snow)) throw bad("snow must be one of: " + SNOW_LEVELS.join(", ")); await put(APP_SNOW_KEY, snow); }
+  if (typeof icon !== "undefined") { if (!APP_ICONS.includes(icon)) throw bad("icon must be one of: " + APP_ICONS.join(", ")); await put(APP_ICON_KEY, icon); }
+  if (typeof message !== "undefined") { const m = String(message ?? "").trim(); if (m.length > 80) throw bad("The greeting must be 80 characters or fewer."); await put(APP_MSG_KEY, m); }
+  invalidateAppCache();
+  return getAppTheme();
+}
+
+let _appCache = { at: 0, data: null };
+function invalidateAppCache() { _appCache = { at: 0, data: null }; }
+
+/** What the mobile app downloads. Cached 15 s in memory; cleared on every save (app or website theme). Fails open to "normal". */
+async function getPublicAppConfig(baseUrl = "") {
+  if (_appCache.data && Date.now() - _appCache.at < 15000) return _appCache.data;
+  const a = await getAppTheme();
+  let theme = a.theme, snow = a.snow;
+  if (a.mode === "same") { const w = await getTheme(); theme = w.theme; snow = w.snow; }
+  const assets = baseUrl ? { garland: `${baseUrl}/garland.png`, frost: `${baseUrl}/frost.png` } : {};
+  const data = {
+    theme, snow, icon: a.icon, mode: a.mode,
+    banner: { text: a.message || DEFAULT_GREETING[theme] || "" },
+    assets,
+    version: String(a.updated_at ? new Date(a.updated_at).getTime() : 0) + "-" + theme + "-" + snow + "-" + a.icon,
+    server_time: Date.now(),
+  };
+  _appCache = { at: Date.now(), data };
+  return data;
 }
 
 // Tiny in-memory cache so the public site never hammers the database.
@@ -235,4 +303,10 @@ module.exports = {
   setTheme,
   THEMES,
   SNOW_LEVELS,
+  getAppTheme,
+  setAppTheme,
+  getPublicAppConfig,
+  invalidateAppCache,
+  APP_ICONS,
+  APP_MODES,
 };

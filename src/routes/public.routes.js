@@ -28,6 +28,22 @@ router.get("/maintenance", async (req, res) => {
     }
 });
 
+// Mobile app theme + launcher icon chosen in Developer console > App theme. Own 15 s cache (cleared on save).
+// GET /api/public/app-config
+router.get("/app-config", async (req, res) => {
+    try {
+        const S = require("../models/site.settings.model");
+        const { API_URL } = require("../utils/links");
+        res.set("Cache-Control", "public, max-age=15");
+        res.json({ success: true, data: await S.getPublicAppConfig(`${API_URL}/api/public/app-theme-assets`) });
+    } catch (e) {
+        res.set("Cache-Control", "no-store");
+        res.json({ success: true, data: { theme: "normal", snow: "off", icon: "default", mode: "same", banner: { text: "" }, assets: {}, version: "0", server_time: Date.now() } });
+    }
+});
+// Festive graphics the app downloads (never bundled in the app build).
+router.use("/app-theme-assets", require("express").static(require("path").join(__dirname, "../assets/app-themes"), { maxAge: "7d", index: false, fallthrough: true }));
+
 // Public website configuration (announcement, contact, maintenance flags)
 router.get("/site-config", medium, siteSettingsController.getPublicConfig);
 

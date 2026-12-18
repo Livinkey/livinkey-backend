@@ -217,6 +217,30 @@ exports.themeSet = async (req, res) => {
     }
 };
 
+// ============================================================ mobile app theme + icon
+exports.appThemeGet = async (req, res) => {
+    try {
+        const S = require("../models/site.settings.model");
+        ok(res, { ...(await S.getAppTheme()), themes: S.THEMES, snow_levels: S.SNOW_LEVELS, icons: S.APP_ICONS, modes: S.APP_MODES, website: await S.getTheme() });
+    } catch (e) { fail(res, e, "appThemeGet"); }
+};
+
+exports.appThemeSet = async (req, res) => {
+    try {
+        const S = require("../models/site.settings.model");
+        const { mode, theme, snow, icon, message } = req.body || {};
+        if ([mode, theme, snow, icon, message].every((v) => typeof v === "undefined")) return res.status(400).json({ success: false, message: "Nothing to change." });
+        const who = req.admin?.name || req.admin?.email || `Admin #${req.admin?.id}`;
+        const data = await S.setAppTheme({ mode, theme, snow, icon, message }, who);
+        try { const rc = require("../utils/response.cache"); if (rc.clear) rc.clear(); else if (rc.invalidateAll) rc.invalidateAll(); } catch (_) {}
+        await audit(req, "app_theme", null, `mode=${data.mode}, theme=${data.theme}, snow=${data.snow}, icon=${data.icon}${data.message ? ", greeting set" : ""}`);
+        ok(res, data, "App theme saved. The app picks it up the next time it opens or returns to the foreground.");
+    } catch (e) {
+        if (e && e.status === 400) return res.status(400).json({ success: false, message: e.message });
+        fail(res, e, "appThemeSet");
+    }
+};
+
 // ============================================================ accounts
 exports.accounts = async (req, res) => {
     try {

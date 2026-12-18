@@ -119,6 +119,16 @@ async function ensureReceiptsAndStoriesSchema() {
             KEY idx_rs_receipt (receipt_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 
+    // One default signature of the owner / manager per PG. Printed on that PG's tenant agreement (and payment receipt) PDFs.
+    // Kept in its own table (not a pgs column) so PG lists stay light and the image can never leak through a public PG query.
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS pg_signatures (
+            pg_id INT NOT NULL PRIMARY KEY,
+            signature_b64 MEDIUMTEXT NOT NULL,
+            updated_by INT NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+
     await db.query(`
         CREATE TABLE IF NOT EXISTS stories (
             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,

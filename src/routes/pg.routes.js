@@ -9,6 +9,7 @@ const permissionMiddleware = require("../middleware/permission.middleware");
 const upload = require("../middleware/upload.middleware");
 const offerController = require("../controllers/pg.offer.controller");
 const roomsDisplayController = require("../controllers/pg.rooms.display.controller");
+const signatureController = require("../controllers/pg.signature.controller");
 
 // Configure multer for multiple files
 const uploadFields = upload.fields([
@@ -52,6 +53,11 @@ router.post("/:id/offers", roleMiddleware("super_admin", "admin"), permissionMid
 router.put("/:id/offers/:offerId", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "edit"), offerController.update);
 router.patch("/:id/offers/:offerId/toggle", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "edit"), offerController.toggle);
 router.delete("/:id/offers/:offerId", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "edit"), offerController.remove);
+
+// ---------------- DEFAULT OWNER / MANAGER SIGNATURE (printed on that PG's agreement + receipt PDFs) ----------------
+router.get("/:id/signature", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "view"), signatureController.get);
+router.put("/:id/signature", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "edit"), signatureController.save);
+router.delete("/:id/signature", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "edit"), signatureController.remove);
 
 // ---------------- MANUAL ROOM COUNTS shown on the website & guest app ----------------
 router.get("/:id/room-display", roleMiddleware("super_admin", "admin"), permissionMiddleware("pgs", "view"), roomsDisplayController.get);

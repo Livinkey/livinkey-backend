@@ -24,6 +24,8 @@ router.post("/maintenance/:id/extend", c.maintenanceExtend);
 
 router.get("/theme", c.themeGet);
 router.put("/theme", c.themeSet);
+router.get("/app-theme", c.appThemeGet);
+router.put("/app-theme", c.appThemeSet);
 
 router.get("/logs", c.logs);
 router.delete("/logs", c.logsClear);
