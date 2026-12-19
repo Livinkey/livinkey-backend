@@ -197,7 +197,7 @@ exports.clearCaches = async (req, res) => {
 exports.themeGet = async (req, res) => {
     try {
         const SiteSettings = require("../models/site.settings.model");
-        ok(res, { ...(await SiteSettings.getTheme()), themes: SiteSettings.THEMES, snow_levels: SiteSettings.SNOW_LEVELS });
+        ok(res, { ...(await SiteSettings.getTheme()), themes: SiteSettings.THEMES, theme_list: require("../config/festival.themes").consoleList(), snow_levels: SiteSettings.SNOW_LEVELS });
     } catch (e) { fail(res, e, "themeGet"); }
 };
 
@@ -221,7 +221,7 @@ exports.themeSet = async (req, res) => {
 exports.appThemeGet = async (req, res) => {
     try {
         const S = require("../models/site.settings.model");
-        ok(res, { ...(await S.getAppTheme()), themes: S.THEMES, snow_levels: S.SNOW_LEVELS, icons: S.APP_ICONS, modes: S.APP_MODES, website: await S.getTheme() });
+        ok(res, { ...(await S.getAppTheme()), themes: S.THEMES, theme_list: require("../config/festival.themes").consoleList(), snow_levels: S.SNOW_LEVELS, icons: S.APP_ICONS, modes: S.APP_MODES, website: await S.getTheme() });
     } catch (e) { fail(res, e, "appThemeGet"); }
 };
 

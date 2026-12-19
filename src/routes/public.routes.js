@@ -41,6 +41,14 @@ router.get("/app-config", async (req, res) => {
         res.json({ success: true, data: { theme: "normal", snow: "off", icon: "default", mode: "same", banner: { text: "" }, assets: {}, version: "0", server_time: Date.now() } });
     }
 });
+// Definition (palette, effects, decoration) of one festival theme - lets the website preview any theme (?theme=diwali)
+// before it is switched on. GET /api/public/theme-defs/:id
+router.get("/theme-defs/:id", (req, res) => {
+    const def = require("../config/festival.themes").publicDef(String(req.params.id || ""));
+    res.set("Cache-Control", "public, max-age=300");
+    if (!def) return res.status(404).json({ success: false, message: "Unknown theme" });
+    res.json({ success: true, data: def });
+});
 // Festive graphics the app downloads (never bundled in the app build).
 router.use("/app-theme-assets", require("express").static(require("path").join(__dirname, "../assets/app-themes"), { maxAge: "7d", index: false, fallthrough: true }));
 

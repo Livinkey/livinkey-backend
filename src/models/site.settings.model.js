@@ -144,7 +144,8 @@ async function updateWebsiteSettings(values, updatedBy = null) {
 // ============================================================
 const THEME_KEY = "site_theme";           // "normal" | "winter" | "christmas"
 const SNOW_KEY  = "site_theme_snow";      // "off" | "light" | "normal" | "heavy"
-const THEMES = ["normal", "winter", "christmas"];
+const Festivals = require("../config/festival.themes");
+const THEMES = ["normal", ...Festivals.IDS];   // normal + winter + christmas + every festival in config/festival.themes.js
 const SNOW_LEVELS = ["off", "light", "normal", "heavy"];
 
 async function getTheme() {
@@ -194,9 +195,12 @@ async function setTheme({ theme, snow }, updatedBy = null) {
 // ============================================================
 const APP_MODE_KEY = "app_theme_mode", APP_THEME_KEY = "app_theme", APP_SNOW_KEY = "app_theme_snow", APP_ICON_KEY = "app_icon", APP_MSG_KEY = "app_theme_message";
 const APP_MODES = ["same", "manual"];
-const APP_ICONS = ["default", "christmas", "winter", "ramadan", "eid"];
+// "default" = the normal icon, "auto" = the icon that matches the current theme (falls back to default), or any theme id.
+// One icon per theme id is bundled in the app build (tools/generate_seasonal_icons.py).
+const APP_ICONS = ["default", "auto", ...Festivals.IDS];
 const APP_KEYS = [APP_MODE_KEY, APP_THEME_KEY, APP_SNOW_KEY, APP_ICON_KEY, APP_MSG_KEY];
-const DEFAULT_GREETING = { normal: "", winter: "Stay warm this winter from all of us at Livinkey", christmas: "Merry Christmas & Happy New Year from Livinkey!" };
+const djb2 = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+const greetingFor = (theme) => (Festivals.BY_ID[theme] && Festivals.BY_ID[theme].greeting) || "";
 
 async function getAppTheme() {
   const [rows] = await db.execute(
@@ -240,11 +244,14 @@ async function getPublicAppConfig(baseUrl = "") {
   let theme = a.theme, snow = a.snow;
   if (a.mode === "same") { const w = await getTheme(); theme = w.theme; snow = w.snow; }
   const assets = baseUrl ? { garland: `${baseUrl}/garland.png`, frost: `${baseUrl}/frost.png` } : {};
+  // "auto" -> the icon of the current theme; the app only ever receives a concrete icon name
+  const icon = a.icon === "auto" ? (theme !== "normal" ? theme : "default") : a.icon;
   const data = {
-    theme, snow, icon: a.icon, mode: a.mode,
-    banner: { text: a.message || DEFAULT_GREETING[theme] || "" },
+    theme, snow, icon, mode: a.mode,
+    def: Festivals.publicDef(theme),   // palette / particles / decoration for festival themes (null for normal)
+    banner: { text: a.message || greetingFor(theme) },
     assets,
-    version: String(a.updated_at ? new Date(a.updated_at).getTime() : 0) + "-" + theme + "-" + snow + "-" + a.icon,
+    version: String(a.updated_at ? new Date(a.updated_at).getTime() : 0) + "-" + theme + "-" + snow + "-" + icon + "-" + djb2(JSON.stringify(Festivals.publicDef(theme) || "") + (a.message || "")),
     server_time: Date.now(),
   };
   _appCache = { at: Date.now(), data };
@@ -263,6 +270,7 @@ async function getPublicConfig() {
   const data = {
     theme: themeCfg.theme,
     theme_snow: themeCfg.snow,
+    theme_def: Festivals.publicDef(themeCfg.theme),   // palette + effects for festival themes (the website draws them generically)
     site_name: settings.site_name,
     site_tagline: settings.site_tagline,
     contact: {
