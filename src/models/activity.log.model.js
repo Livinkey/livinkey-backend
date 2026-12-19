@@ -140,9 +140,32 @@ const getStats = async () => {
         GROUP BY p.id, p.name
         ORDER BY p.name
     `);
+    // iPhone vs Android: people (not devices) who currently have the app. Someone with both phones counts in both rows.
+    const [platforms] = await db.execute(`
+        SELECT td.device_type AS platform, COUNT(DISTINCT t.id) AS users
+        FROM tenants t
+        INNER JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        WHERE t.role IN ('tenant','guest') AND t.is_active = 1
+        GROUP BY td.device_type
+    `);
+    // which app versions are out there (per platform), newest activity first among equals
+    const [versions] = await db.execute(`
+        SELECT td.device_type AS platform,
+               COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown') AS version,
+               COUNT(DISTINCT t.id) AS users,
+               MAX(COALESCE(td.last_opened_at, td.last_seen_at, td.updated_at)) AS last_seen
+        FROM tenants t
+        INNER JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        WHERE t.role IN ('tenant','guest') AND t.is_active = 1
+        GROUP BY td.device_type, COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown')
+        ORDER BY users DESC, last_seen DESC
+        LIMIT 20
+    `);
     return {
         last_30_days: rows[0] || {},
         app_adoption: app[0] || {},
+        platforms,
+        versions,
         per_pg: pgs
     };
 };

@@ -102,6 +102,10 @@ const saveFCMToken = async (tenantId, fcmToken, deviceType = 'android', opts = {
   const db = require('./db');
   const connection = await db.getConnection();
   const appVersion = opts.appVersion ? String(opts.appVersion).slice(0, 40) : null;
+  // tenant_devices.device_type is an ENUM('android','ios','web'): whatever the app sends, store a valid value
+  // (an invalid one would make the whole registration - and so the "installed" tracking - fail for that phone).
+  const dt = String(deviceType || '').trim().toLowerCase();
+  deviceType = /^(ios|iphone|ipad|ipados|apple)$/.test(dt) ? 'ios' : (dt === 'web' ? 'web' : 'android');
   const opened = opts.opened !== false; // default: registration happens on app open
 
   try {

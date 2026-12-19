@@ -29,6 +29,11 @@ const getUsers = async (req, res) => {
                        AND NOT EXISTS(SELECT 1 FROM tenant_devices d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL) AS uninstalled,
                    (SELECT MAX(COALESCE(d.last_opened_at, d.last_seen_at, d.updated_at)) FROM tenant_devices d WHERE d.tenant_id=t.id) AS last_app_activity,
                    (SELECT d.app_version FROM tenant_devices d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.updated_at) DESC LIMIT 1) AS app_version,
+                   COALESCE(
+                     (SELECT d.device_type FROM tenant_devices d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.updated_at) DESC LIMIT 1),
+                     (SELECT d.device_type FROM tenant_devices d WHERE d.tenant_id=t.id ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.updated_at) DESC LIMIT 1)
+                   ) AS platform,
+                   (SELECT GROUP_CONCAT(DISTINCT d.device_type ORDER BY d.device_type) FROM tenant_devices d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL) AS platforms,
                    (SELECT al.action FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_action,
                    (SELECT al.created_at FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_activity_at,
                    (SELECT COALESCE(al.actor_name, a.name, 'System') FROM activity_logs al LEFT JOIN admins a ON a.id=al.performed_by_admin_id WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_actor_name,
