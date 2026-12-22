@@ -208,12 +208,17 @@ const getTenantDocuments = async (tenantId, { forTenant = false } = {}) => {
     });
 
     // An expired e-FRRO is listed as "to be uploaded" for the tenant, so the upload button comes back.
-    // The expired file itself stays in uploaded_documents (and in the admin's view).
+    // The released app builds its cards from uploaded_documents, so the expired file must leave that list too.
+    // Nothing is deleted: the office still sees every e-FRRO.
+    let visibleDocuments = documents;
     if (forTenant) {
+        const newestEfrro = documents.find(d => d.document_type === 'efrro'); // the list is newest first
+        visibleDocuments = documents.filter(d => d.document_type !== 'efrro' || d === newestEfrro);
         const item = documentStatus.find(d => d.key === 'efrro');
         if (item && item.document && item.document.review_status === 'approved') {
             const renewal = await require('./efrro.dates.service').renewalState(tenant.id, item.document);
             if (renewal.allowed) {
+                visibleDocuments = documents.filter(d => d.document_type !== 'efrro');
                 Object.assign(item, { uploaded: false, document: null, expired: true, can_reupload: true, expired_on: renewal.till, previous_document: item.document });
             }
         }
@@ -228,7 +233,7 @@ const getTenantDocuments = async (tenantId, { forTenant = false } = {}) => {
             room_number: tenant.room_number
         },
         documents: documentStatus,
-        uploaded_documents: documents
+        uploaded_documents: visibleDocuments
     };
 };
 
