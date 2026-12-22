@@ -41,6 +41,8 @@ adminRouter.get("/review-summary", permissionMiddleware("documents", "view"), te
 adminRouter.post("/review/bulk", permissionMiddleware("documents", "edit"), tenantDocumentController.reviewDocumentsBulk);
 adminRouter.post("/mark-seen", permissionMiddleware("documents", "view"), tenantDocumentController.markDocumentsSeen);
 adminRouter.post("/:documentId/review", permissionMiddleware("documents", "edit"), tenantDocumentController.reviewDocumentAdmin);
+adminRouter.put("/:documentId/efrro-dates", permissionMiddleware("documents", "edit"), tenantDocumentController.setEfrroDates);
+adminRouter.post("/:documentId/efrro-rescan", permissionMiddleware("documents", "edit"), tenantDocumentController.rescanEfrro);
 
 // GET ALL DOCUMENTS - Requires documents.view permission
 adminRouter.get(

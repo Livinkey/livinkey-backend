@@ -544,7 +544,7 @@ const getStats = async () => {
 
 const getGuestStats = async () => {
     const [totalResult] = await db.execute(
-        `SELECT COUNT(*) as total_guests FROM tenants WHERE role = 'guest'`
+        `SELECT COUNT(*) as total_guests FROM tenants WHERE role = 'guest' AND (status IS NULL OR status = 'active') AND (is_active IS NULL OR is_active = 1)`
     );
     const total_guests = totalResult[0].total_guests;
 
@@ -552,7 +552,7 @@ const getGuestStats = async () => {
         `
         SELECT COUNT(*) as this_month_guests 
         FROM tenants 
-        WHERE role = 'guest' 
+        WHERE role = 'guest' AND (status IS NULL OR status = 'active') AND (is_active IS NULL OR is_active = 1) 
         AND MONTH(created_at) = MONTH(CURDATE()) 
         AND YEAR(created_at) = YEAR(CURDATE())
         `
@@ -563,7 +563,7 @@ const getGuestStats = async () => {
         `
         SELECT COUNT(*) as last_month_guests 
         FROM tenants 
-        WHERE role = 'guest' 
+        WHERE role = 'guest' AND (status IS NULL OR status = 'active') AND (is_active IS NULL OR is_active = 1) 
         AND MONTH(created_at) = MONTH(CURDATE() - INTERVAL 1 MONTH) 
         AND YEAR(created_at) = YEAR(CURDATE() - INTERVAL 1 MONTH)
         `
@@ -574,7 +574,7 @@ const getGuestStats = async () => {
         `
         SELECT COUNT(*) as today_guests 
         FROM tenants 
-        WHERE role = 'guest' 
+        WHERE role = 'guest' AND (status IS NULL OR status = 'active') AND (is_active IS NULL OR is_active = 1) 
         AND DATE(created_at) = CURDATE()
         `
     );
@@ -893,7 +893,7 @@ const findArchived = async (filters = {}) => {
             a.name as archived_by_name,
             td.pg_id,
             td.room_id,
-            td.residency,
+            COALESCE(td.residency, t.residency) as residency,
             td.aadhaar_id,
             td.father_aadhaar_id,
             td.c_form_number,
@@ -935,7 +935,7 @@ const findArchived = async (filters = {}) => {
         params.push(gender);
     }
     if (residency) {
-        query += ` AND td.residency = ?`;
+        query += ` AND COALESCE(td.residency, t.residency) = ?`;
         params.push(residency);
     }
     if (year) {
@@ -974,7 +974,30 @@ const getArchiveStats = async () => {
         FROM tenants
         WHERE role = 'tenant'
     `);
-    return rows[0] || { active_count: 0, checked_out_count: 0, archived_count: 0, inactive_count: 0, all_count: 0 };
+    const stats = rows[0] || { active_count: 0, checked_out_count: 0, archived_count: 0, inactive_count: 0, all_count: 0 };
+
+    // What the Archive page lists (status = 'archived'), split by account type. The keys above stay
+    // tenant-only because Tenants Management uses them.
+    const [split] = await db.execute(`
+        SELECT
+            role,
+            COUNT(*) as total,
+            SUM(CASE WHEN YEAR(archived_at) = YEAR(CURDATE()) AND MONTH(archived_at) = MONTH(CURDATE()) THEN 1 ELSE 0 END) as this_month
+        FROM tenants
+        WHERE status = 'archived'
+        GROUP BY role
+    `);
+    const of = (role) => split.find((r) => r.role === role) || {};
+    const tenants = Number(of('tenant').total || 0);
+    const guests = Number(of('guest').total || 0);
+    stats.archive = {
+        total: tenants + guests,
+        tenants,
+        guests,
+        tenants_this_month: Number(of('tenant').this_month || 0),
+        guests_this_month: Number(of('guest').this_month || 0)
+    };
+    return stats;
 };
 
 

@@ -46,7 +46,11 @@ const getDocumentsByTenant = async (tenantId) => {
             updated_at,
             review_status,
             review_note,
-            reviewed_at
+            reviewed_at,
+            efrro_scan_status,
+            DATE_FORMAT(efrro_detected_from, '%Y-%m-%d') AS efrro_detected_from,
+            DATE_FORMAT(efrro_detected_till, '%Y-%m-%d') AS efrro_detected_till,
+            efrro_scan_note
         FROM tenant_documents
         WHERE tenant_id = ?
         ORDER BY created_at DESC
@@ -139,6 +143,8 @@ const getDocumentsWithFilters = async (filters = {}) => {
     let query = `
         SELECT 
             td.*,
+            DATE_FORMAT(td.efrro_detected_from, '%Y-%m-%d') AS efrro_detected_from,
+            DATE_FORMAT(td.efrro_detected_till, '%Y-%m-%d') AS efrro_detected_till,
             t.full_name as tenant_name,
             t.email as tenant_email,
             t.nationality,

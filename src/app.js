@@ -128,8 +128,8 @@ app.use((req, res, next) => {
 // Health check endpoint
 // `build` / `features` let you confirm in one request that the deployed server is the latest code:
 // open https://api.livinkey.com/ and check that "tenant-reset-password" and "chatbot" are listed.
-const BUILD_ID = "2026-12-10-checkout-approval";
-const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming", "checkout-approval"];
+const BUILD_ID = "2026-12-22-efrro-auto-dates";
+const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming", "checkout-approval", "efrro-auto-dates", "archive-tenants-guests"];
 app.get("/health", (req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 app.get("/", (req, res) => {
     res.json({
@@ -218,7 +218,10 @@ app.use((err, req, res, next) => {
 // (server.js calls this once it is listening) so they never delay a cold start.
 app.runBackgroundSetup = () => {
     ensureActivitySchema().catch(err => console.error("Activity schema init error:", err));
-    ensureAdminConsoleSchema().catch(err => console.error("Admin console schema init error:", err));
+    ensureAdminConsoleSchema()
+        // e-FRRO reads that were interrupted by a restart are picked up again.
+        .then(() => require("./services/efrro.dates.service").resumePending())
+        .catch(err => console.error("Admin console schema init error:", err));
     require("./config/developer.schema")().catch(err => console.error("Developer schema init error:", err));
     require("./config/receipts.stories.schema")().catch(err => console.error("Receipts/Stories schema init error:", err));
     require("./config/checkout.schema")().catch(err => console.error("Checkout schema init error:", err));

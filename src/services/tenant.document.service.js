@@ -33,7 +33,7 @@ const notifyAdminsOfUpload = async (tenant, label, document, isReupload) => {
     } catch (e) { console.error('Document upload notification failed:', e.message); }
 };
 
-const reviewDocument = async (documentId, action, note, admin) => {
+const reviewDocument = async (documentId, action, note, admin, { waitForScan = true } = {}) => {
     if (!['approve', 'reject'].includes(action)) throw new Error('Choose approve or reject.');
     const doc = await TenantDocumentModel.getDocumentById(documentId);
     if (!doc) throw new Error('Document not found');
@@ -63,7 +63,14 @@ const reviewDocument = async (documentId, action, note, admin) => {
             entity_id: action === 'approve' ? doc.id : null, entity_type: 'document', link: '/documents'
         });
     } catch (e) { console.error('Document review notification failed:', e.message); }
-    return { id: doc.id, review_status: status, review_note: cleanNote, tenant_id: doc.tenant_id, label, removed: action === 'reject' };
+    // An approved e-FRRO sets the tenant's validity dates by itself. A failure here never undoes the approval.
+    let efrro = null;
+    if (action === 'approve' && doc.document_type === 'efrro') {
+        try {
+            efrro = await require('./efrro.dates.service').startScan(documentId, waitForScan ? {} : { waitMs: 0 });
+        } catch (e) { console.error('e-FRRO date reading could not start:', e.message); }
+    }
+    return { id: doc.id, review_status: status, review_note: cleanNote, tenant_id: doc.tenant_id, label, removed: action === 'reject', efrro };
 };
 
 // Upload document

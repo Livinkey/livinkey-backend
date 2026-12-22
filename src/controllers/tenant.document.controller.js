@@ -443,7 +443,12 @@ const getTenantVehicleAdmin = async (req, res) => {
 const reviewDocumentAdmin = async (req, res) => {
     try {
         const result = await tenantDocumentService.reviewDocument(req.params.documentId, req.body.action, req.body.note, req.admin);
-        return res.json({ success: true, message: result.review_status === 'approved' ? 'Document approved.' : 'Document rejected. The tenant has been notified.', data: result });
+        let message = result.review_status === 'approved' ? 'Document approved.' : 'Document rejected. The tenant has been notified.';
+        const scan = result.efrro;
+        if (scan?.status === 'applied') message = 'e-FRRO approved. Validity dates updated automatically.';
+        else if (scan?.status === 'processing') message = 'e-FRRO approved. Still reading the dates - you will be notified.';
+        else if (scan?.status === 'needs_review') message = 'e-FRRO approved, but the dates need to be entered manually.';
+        return res.json({ success: true, message, data: result });
     } catch (error) {
         return res.status(400).json({ success: false, message: error.message || 'Could not review the document.' });
     }
@@ -453,14 +458,39 @@ const reviewDocumentsBulk = async (req, res) => {
     try {
         const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean).slice(0, 200) : [];
         if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one document.' });
-        let ok = 0; const failed = [];
+        let ok = 0, reading = 0; const failed = [];
         for (const id of ids) {
-            try { await tenantDocumentService.reviewDocument(id, req.body.action, req.body.note, req.admin); ok++; }
+            try {
+                // Bulk approval does not wait: the e-FRRO dates are read in the background, one by one.
+                const r = await tenantDocumentService.reviewDocument(id, req.body.action, req.body.note, req.admin, { waitForScan: false });
+                ok++; if (r.efrro) reading++;
+            }
             catch (e) { failed.push({ id, message: e.message }); }
         }
-        return res.json({ success: ok > 0, message: `${ok} document${ok === 1 ? '' : 's'} ${req.body.action === 'approve' ? 'approved' : 'rejected'}${failed.length ? `, ${failed.length} skipped` : ''}.`, data: { ok, failed } });
+        return res.json({ success: ok > 0, message: `${ok} document${ok === 1 ? '' : 's'} ${req.body.action === 'approve' ? 'approved' : 'rejected'}${failed.length ? `, ${failed.length} skipped` : ''}.${reading ? ' Reading e-FRRO dates - you will be notified.' : ''}`, data: { ok, failed, reading } });
     } catch (error) {
         return res.status(500).json({ success: false, message: 'Could not review the documents.' });
+    }
+};
+
+const efrroDates = () => require('../services/efrro.dates.service');
+
+/** Manual fallback / correction of the validity dates of an approved e-FRRO. */
+const setEfrroDates = async (req, res) => {
+    try {
+        const data = await efrroDates().setManually(req.params.documentId, req.body.from, req.body.till);
+        return res.json({ success: true, message: 'e-FRRO validity saved.', data });
+    } catch (error) {
+        return res.status(400).json({ success: false, message: error.message || 'Could not save the dates.' });
+    }
+};
+
+const rescanEfrro = async (req, res) => {
+    try {
+        const data = await efrroDates().rescan(req.params.documentId);
+        return res.json({ success: true, message: data.status === 'applied' ? 'Validity dates updated.' : data.status === 'processing' ? 'Still reading the document.' : 'The dates could not be read. Please enter them.', data });
+    } catch (error) {
+        return res.status(400).json({ success: false, message: error.message || 'Could not read the document.' });
     }
 };
 
@@ -482,6 +512,8 @@ const getReviewSummary = async (req, res) => {
 module.exports = {
     reviewDocumentAdmin,
     reviewDocumentsBulk,
+    setEfrroDates,
+    rescanEfrro,
     markDocumentsSeen,
     getReviewSummary,
     uploadDocument,

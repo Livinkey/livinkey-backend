@@ -257,6 +257,11 @@ const getTenantById = async (req, res) => {
             efrro_till: formatDateString(tenant.efrro_till)
         };
 
+        // Where the e-FRRO dates came from (the edit form locks automatically-read ones).
+        try {
+            formattedTenant.efrro_source = await require("../services/efrro.dates.service").sourceForTenant(id);
+        } catch (e) { console.error("e-FRRO source lookup failed:", e.message); }
+
         return res.status(200).json({
             success: true,
             data: formattedTenant
@@ -368,6 +373,7 @@ const updateTenant = async (req, res) => {
             tenantData.c_form_number = c_form_number || null;
             tenantData.efrro_from = efrro_from || null;
             tenantData.efrro_till = efrro_till || null;
+            tenantData.keep_efrro = residency === 'international' && String(req.body.efrro_locked) === '1';
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
             tenantData.payment_date = parseInt(payment_date);
@@ -395,10 +401,18 @@ const updateTenant = async (req, res) => {
             if (!newPayment || typeof newPayment !== 'object') newPayment = null;
         }
 
+        const efrroDates = require("../services/efrro.dates.service");
+        const efrroBefore = await efrroDates.tenantDates(id).catch(() => null);
+
         const tenant = await tenantService.updateTenant(id, tenantData, files, {
             adminId: req.admin ? req.admin.id : null,
             newPayment
         });
+
+        // Dates typed in this form count as the manual entry for the approved document.
+        if (efrroBefore) {
+            await efrroDates.noteProfileEdit(id, efrroBefore).catch((e) => console.error("e-FRRO manual-entry note failed:", e.message));
+        }
 
         if (newPayment) {
             try {

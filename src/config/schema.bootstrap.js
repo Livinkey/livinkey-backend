@@ -180,6 +180,13 @@ async function ensureSchema() {
             await conn.query(`UPDATE tenant_documents SET review_status='approved', admin_seen_at=NOW() WHERE deleted_at IS NULL`);
         }
 
+        // e-FRRO validity read automatically from the approved document
+        await addColumnIfMissing(conn, "tenant_documents", "efrro_scan_status", "efrro_scan_status VARCHAR(20) NULL");
+        await addColumnIfMissing(conn, "tenant_documents", "efrro_detected_from", "efrro_detected_from DATE NULL");
+        await addColumnIfMissing(conn, "tenant_documents", "efrro_detected_till", "efrro_detected_till DATE NULL");
+        await addColumnIfMissing(conn, "tenant_documents", "efrro_scan_note", "efrro_scan_note VARCHAR(500) NULL");
+        await addColumnIfMissing(conn, "tenant_documents", "efrro_scanned_at", "efrro_scanned_at DATETIME NULL");
+
 
         // Widen the tenant notification type list (new document + payment-proof events)
         await conn.query(`ALTER TABLE tenant_notifications MODIFY COLUMN type ENUM('admin_message','bill','bill_created','bill_fine_adjusted','bill_fine_applied','bill_overdue','bill_paid','bill_partially_paid','document','document_approved','document_rejected','document_reminder','efrro_expiry','feedback','feedback_submitted','maintenance','maintenance_completed','maintenance_created','maintenance_started','payment','payment_proof_rejected','payment_proof_verified','payment_reminder','stay_expiry') NOT NULL`)

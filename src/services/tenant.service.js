@@ -375,6 +375,13 @@ const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
                 }
             }
 
+            // Dates read from the approved e-FRRO are locked in the form: never overwrite them with what a
+            // form that was opened earlier still holds.
+            if (tenantData.keep_efrro) {
+                tenantData.efrro_from = existingTenant.efrro_from;
+                tenantData.efrro_till = existingTenant.efrro_till;
+            }
+
             await TenantModel.updateTenantDetails(connection, tenantId, {
                 residency: tenantData.residency,
                 aadhaar_id: tenantData.aadhaar_id,
