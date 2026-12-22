@@ -24,6 +24,26 @@ const ymd = (v) => {
 };
 const pretty = (v) => (v ? new Date(`${ymd(v)}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
 
+/** Today in the business time zone, as YYYY-MM-DD. */
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.APP_TIMEZONE || "Asia/Kolkata" }).format(new Date());
+
+/**
+ * May the tenant upload a new e-FRRO over this approved one? Only AFTER the validity on record has passed
+ * (the TILL day itself is still valid; there is no early window).
+ */
+const renewalState = async (tenantId, approved) => {
+    const dates = await tenantDates(tenantId);
+    const till = dates?.till || null;
+    if (["processing", "needs_review"].includes(approved.efrro_scan_status)) {
+        return { allowed: false, till, message: "Your e-FRRO is approved and the office is still confirming its dates. Please try again later." };
+    }
+    if (till && till < today()) return { allowed: true, till };
+    const message = till
+        ? `Your e-FRRO is approved and valid till ${pretty(till)}. You can upload the new one only after it expires.`
+        : `"E-FRRO" is already approved. Contact the office if it needs to change.`;
+    return { allowed: false, till, message };
+};
+
 const loadDocument = async (documentId) => {
     const [rows] = await db.execute(
         `SELECT d.*, t.full_name, td.efrro_from AS current_from, td.efrro_till AS current_till, td.tenant_id AS details_id
@@ -233,4 +253,4 @@ const resumePending = async () => {
     return rows.length;
 };
 
-module.exports = { startScan, rescan, setManually, sourceForTenant, tenantDates, noteProfileEdit, resumePending };
+module.exports = { renewalState, startScan, rescan, setManually, sourceForTenant, tenantDates, noteProfileEdit, resumePending };

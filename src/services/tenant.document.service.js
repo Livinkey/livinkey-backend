@@ -119,9 +119,15 @@ const uploadDocument = async (tenantId, documentType, file) => {
             existing = await TenantDocumentModel.getDocumentsByTenantAndType(tenantId, LEGACY_ALIASES[documentType]);
         }
         let replacedOld = null;
+        let isRenewal = false;
         if (existing) {
             if (existing.review_status === 'rejected') {
                 replacedOld = existing; // tenant is re-uploading a rejected document
+            } else if (existing.review_status === 'approved' && documentType === 'efrro') {
+                // An approved e-FRRO can be replaced only AFTER it has expired. The old one stays on file.
+                const renewal = await require('./efrro.dates.service').renewalState(tenantId, existing);
+                if (!renewal.allowed) throw new Error(renewal.message);
+                isRenewal = true;
             } else if (existing.review_status === 'approved') {
                 throw new Error(`"${documentDefinition.label}" is already approved. Contact the office if it needs to change.`);
             } else {
@@ -161,7 +167,7 @@ const uploadDocument = async (tenantId, documentType, file) => {
             deleteFile(replacedOld.document_public_id, replacedOld.document_resource_type).catch(() => {});
         }
         const document = await TenantDocumentModel.getDocumentById(documentId);
-        notifyAdminsOfUpload(tenant, documentDefinition.label, document, !!replacedOld).catch(() => {});
+        notifyAdminsOfUpload(tenant, documentDefinition.label, document, !!replacedOld || isRenewal).catch(() => {});
         return document;
 
     } catch (error) {
@@ -174,8 +180,8 @@ const uploadDocument = async (tenantId, documentType, file) => {
     }
 };
 
-// Get all documents for a tenant
-const getTenantDocuments = async (tenantId) => {
+// Get all documents for a tenant. `forTenant` = the list the tenant's own app shows.
+const getTenantDocuments = async (tenantId, { forTenant = false } = {}) => {
     const documents = await TenantDocumentModel.getDocumentsByTenant(tenantId);
     const tenant = await TenantModel.findById(tenantId);
     
@@ -200,6 +206,18 @@ const getTenantDocuments = async (tenantId) => {
             document: found
         };
     });
+
+    // An expired e-FRRO is listed as "to be uploaded" for the tenant, so the upload button comes back.
+    // The expired file itself stays in uploaded_documents (and in the admin's view).
+    if (forTenant) {
+        const item = documentStatus.find(d => d.key === 'efrro');
+        if (item && item.document && item.document.review_status === 'approved') {
+            const renewal = await require('./efrro.dates.service').renewalState(tenant.id, item.document);
+            if (renewal.allowed) {
+                Object.assign(item, { uploaded: false, document: null, expired: true, can_reupload: true, expired_on: renewal.till, previous_document: item.document });
+            }
+        }
+    }
 
     return {
         tenant: {

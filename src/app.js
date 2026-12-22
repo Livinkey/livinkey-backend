@@ -128,8 +128,8 @@ app.use((req, res, next) => {
 // Health check endpoint
 // `build` / `features` let you confirm in one request that the deployed server is the latest code:
 // open https://api.livinkey.com/ and check that "tenant-reset-password" and "chatbot" are listed.
-const BUILD_ID = "2026-12-22-efrro-auto-dates";
-const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming", "checkout-approval", "efrro-auto-dates", "archive-tenants-guests"];
+const BUILD_ID = "2026-12-22-receipt-renewal-screen";
+const BUILD_FEATURES = ["tenant-reset-password", "admin-reset-password", "chatbot", "document-streaming", "checkout-approval", "efrro-auto-dates", "archive-tenants-guests", "efrro-renewal-after-expiry", "unified-payment-receipt"];
 app.get("/health", (req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 app.get("/", (req, res) => {
     res.json({

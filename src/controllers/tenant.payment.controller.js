@@ -1310,19 +1310,8 @@ const downloadPaymentReceipt = async (req, res) => {
         // Professional PDF (store badges, PG signature). If anything in the PDF step fails the tenant
         // still gets their receipt as the HTML page, so a download never ends in an error screen.
         try {
-            const { buildTenantReceiptPdf } = require("../services/tenant.receipt.pdf");
-            const { DEFAULTS } = require("../services/receipt.pdf");
-            const Signatures = require("../services/pg.signature.service");
-            let address = DEFAULTS.address, contactLine = DEFAULTS.contact_line;
-            try {
-                const [[cfg]] = await db.query("SELECT address, contact_line FROM receipt_settings WHERE id = 1");
-                if (cfg?.address && !(DEFAULTS.legacy_addresses || []).includes(String(cfg.address).trim())) address = cfg.address;
-                if (cfg?.contact_line) contactLine = cfg.contact_line;
-            } catch (_) { /* defaults */ }
-            const companyLines = String(address).split(/\r?\n/).map((t) => t.trim()).filter(Boolean)
-                .filter((t) => !/^livinkey$/i.test(t) && !/^a complete home$/i.test(t));
-            const signature = await Signatures.getBufferForTenant(tenantId);
-            const pdf = buildTenantReceiptPdf(paymentData, type, { companyLines, contactLine, signature });
+            const { renderPaymentReceiptPdf } = require("../services/payment.receipt.render");
+            const pdf = await renderPaymentReceiptPdf(paymentData, type, tenantId);
             res.setHeader('Content-Type', 'application/pdf');
             res.setHeader('Content-Disposition', `attachment; filename="Livinkey-Receipt-${paymentId}.pdf"`);
             res.setHeader('Cache-Control', 'no-store');

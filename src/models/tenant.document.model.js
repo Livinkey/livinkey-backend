@@ -53,7 +53,7 @@ const getDocumentsByTenant = async (tenantId) => {
             efrro_scan_note
         FROM tenant_documents
         WHERE tenant_id = ?
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         `,
         [tenantId]
     );
@@ -87,6 +87,7 @@ const getDocumentsByTenantAndType = async (tenantId, documentType) => {
         `
         SELECT * FROM tenant_documents
         WHERE tenant_id = ? AND document_type = ?
+        ORDER BY created_at DESC, id DESC
         `,
         [tenantId, documentType]
     );

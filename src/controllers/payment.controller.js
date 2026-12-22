@@ -466,6 +466,7 @@ const _fetchReceiptData = async (type, paymentId) => {
                 b.partial_payment_qr,
                 b.admin_qr,
                 b.electricity_meter_image,
+                b.tenant_id as receipt_tenant_id,
                 t.full_name as tenant_name,
                 t.email as tenant_email,
                 t.phone as tenant_phone,
@@ -504,6 +505,7 @@ const _fetchReceiptData = async (type, paymentId) => {
                 b.partial_payment_qr,
                 b.admin_qr,
                 b.electricity_meter_image,
+                b.tenant_id as receipt_tenant_id,
                 t.full_name as tenant_name,
                 t.email as tenant_email,
                 t.phone as tenant_phone,
@@ -544,6 +546,7 @@ const _fetchReceiptData = async (type, paymentId) => {
                 b.partial_payment_qr,
                 b.admin_qr,
                 b.electricity_meter_image,
+                pp.tenant_id as receipt_tenant_id,
                 t.full_name as tenant_name,
                 t.email as tenant_email,
                 t.phone as tenant_phone,
@@ -552,7 +555,7 @@ const _fetchReceiptData = async (type, paymentId) => {
                 r.room_number
             FROM payment_proofs pp
             INNER JOIN bills b ON pp.bill_id = b.id
-            INNER JOIN tenants t ON b.tenant_id = t.id
+            INNER JOIN tenants t ON pp.tenant_id = t.id
             LEFT JOIN tenant_details td ON t.id = td.tenant_id
             LEFT JOIN pgs p ON td.pg_id = p.id
             LEFT JOIN rooms r ON td.room_id = r.id
@@ -581,6 +584,24 @@ const _fetchReceiptData = async (type, paymentId) => {
     }
     connection.release();
     return paymentData;
+};
+
+/** Admin receipt = the very same PDF the tenant app gets. The old web page is only a fallback. */
+const sendAdminReceipt = async (res, paymentData, type, paymentId, disposition) => {
+    const fileName = `Livinkey-Receipt-${String(paymentId).replace(/[^\w-]/g, '')}`;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        const { renderPaymentReceiptPdf } = require("../services/payment.receipt.render");
+        const pdf = await renderPaymentReceiptPdf(paymentData, type, paymentData.receipt_tenant_id);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}.pdf"`);
+        return res.send(pdf);
+    } catch (pdfError) {
+        console.error("Admin receipt PDF failed, sending HTML:", pdfError);
+        res.setHeader('Content-Type', 'text/html');
+        if (disposition === 'attachment') res.setHeader('Content-Disposition', `attachment; filename="${fileName}.html"`);
+        return res.send(generatePaymentReceipt(paymentData, type));
+    }
 };
 
 /**
@@ -612,10 +633,7 @@ const getReceiptAdmin = async (req, res) => {
             });
         }
 
-        const receiptHTML = generatePaymentReceipt(paymentData, type);
-
-        res.setHeader('Content-Type', 'text/html');
-        return res.send(receiptHTML);
+        return await sendAdminReceipt(res, paymentData, type, paymentId, 'inline');
 
     } catch (error) {
         console.error("Get Receipt Admin Error:", error);
@@ -655,12 +673,7 @@ const downloadReceiptAdmin = async (req, res) => {
             });
         }
 
-        const receiptHTML = generatePaymentReceipt(paymentData, type);
-        const fileName = `receipt_${paymentId}_${Date.now()}.html`;
-
-        res.setHeader('Content-Type', 'text/html');
-        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-        return res.send(receiptHTML);
+        return await sendAdminReceipt(res, paymentData, type, paymentId, 'attachment');
 
     } catch (error) {
         console.error("Download Receipt Admin Error:", error);

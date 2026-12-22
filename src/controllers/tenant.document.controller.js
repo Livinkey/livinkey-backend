@@ -47,7 +47,7 @@ const uploadDocument = async (req, res) => {
 const getMyDocuments = async (req, res) => {
     try {
         const tenantId = req.tenant.id;
-        const result = await tenantDocumentService.getTenantDocuments(tenantId);
+        const result = await tenantDocumentService.getTenantDocuments(tenantId, { forTenant: true });
 
         return res.json({
             success: true,
