@@ -223,6 +223,7 @@ app.runBackgroundSetup = () => {
     require("./config/receipts.stories.schema")().catch(err => console.error("Receipts/Stories schema init error:", err));
     require("./config/checkout.schema")().catch(err => console.error("Checkout schema init error:", err));
     require("./config/perf.indexes")().catch(err => console.error("Index setup error:", err.message));
+    require("./services/rent.payment.service").ensureRentPaymentSchema().catch(err => console.error("Rent payments schema init error:", err));
 };
 
 module.exports = app;

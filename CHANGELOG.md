@@ -3,6 +3,7 @@
 ## Latest release
 
 ### Admin console
+- Tenant payments: editing a tenant never creates, overwrites or re-records a payment any more. New **Rent payments** manager (record / correct / void with reason + audit trail, duplicate-period warnings), optional "record a new payment" inside Edit Tenant (atomic), and "Rent was collected at move-in" when adding a tenant. See `CHANGES_RENT_PAYMENTS.md`.
 - Bills: mouse-wheel scrolling no longer changes number fields; verified *paid from / paid till* now update Tenant Management exactly; shared-room (group) bills charge the room rent once; bill edits are rounded, re-validated and keep the meter ledger in sync.
 - Tenant Management: the contact line shows the tenant's own number; row actions are stacked vertically; dates use `dd/mm/yyyy` everywhere.
 - Audit & Sign-ins: tables are visible again; app activity, admin audit entries and sign-in history can be deleted (permission-gated, confirmed).

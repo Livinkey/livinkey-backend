@@ -32,6 +32,10 @@ const createTenant = async (req, res) => {
             number_of_tenants
         } = req.body;
 
+        // "Was the move-in rent collected?" Defaults to yes so older clients behave exactly as before.
+        // When it was NOT collected no payment is recorded and no paid period is required.
+        const rentCollected = !["false", "0", "no", "off"].includes(String(req.body.rent_collected ?? "true").trim().toLowerCase());
+
         if (!role || !full_name || !email || !nationality || !country_code || !phone || !gender) {
             return res.status(400).json({
                 success: false,
@@ -47,10 +51,12 @@ const createTenant = async (req, res) => {
         }
 
         if (role === 'tenant') {
-            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !paid_from || !paid_till || !arrival_date || !period_of_stay) {
+            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !arrival_date || !period_of_stay || (rentCollected && (!paid_from || !paid_till))) {
                 return res.status(400).json({
                     success: false,
-                    message: "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, paid_from, paid_till, arrival_date, period_of_stay"
+                    message: rentCollected
+                        ? "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, paid_from, paid_till, arrival_date, period_of_stay"
+                        : "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, arrival_date, period_of_stay"
                 });
             }
 
@@ -104,8 +110,9 @@ const createTenant = async (req, res) => {
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
             tenantData.payment_date = parseInt(payment_date);
-            tenantData.paid_from = paid_from;
-            tenantData.paid_till = paid_till;
+            tenantData.rent_collected = rentCollected;
+            tenantData.paid_from = rentCollected ? paid_from : null;
+            tenantData.paid_till = rentCollected ? paid_till : null;
             tenantData.arrival_date = arrival_date;
             tenantData.period_of_stay = parseInt(period_of_stay, 10);
             const parsedCount = parseInt(number_of_tenants);
@@ -127,9 +134,10 @@ const createTenant = async (req, res) => {
 
     } catch (error) {
         console.error("Create Tenant Error:", error);
-        return res.status(400).json({
+        return res.status(error.name === "RentPaymentError" ? error.status : 400).json({
             success: false,
-            message: error.message || "Internal server error"
+            message: error.message || "Internal server error",
+            ...(error.name === "RentPaymentError" ? { code: error.code } : {})
         });
     }
 };
@@ -287,8 +295,6 @@ const updateTenant = async (req, res) => {
             rent,
             security_fee,
             payment_date,
-            paid_from,
-            paid_till,
             arrival_date,
             period_of_stay,
             number_of_tenants
@@ -309,10 +315,10 @@ const updateTenant = async (req, res) => {
         }
 
         if (role === 'tenant') {
-            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !paid_from || !paid_till || !arrival_date || !period_of_stay) {
+            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !arrival_date || !period_of_stay) {
                 return res.status(400).json({
                     success: false,
-                    message: "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, paid_from, paid_till, arrival_date, period_of_stay"
+                    message: "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, arrival_date, period_of_stay"
                 });
             }
 
@@ -365,8 +371,6 @@ const updateTenant = async (req, res) => {
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
             tenantData.payment_date = parseInt(payment_date);
-            tenantData.paid_from = paid_from;
-            tenantData.paid_till = paid_till;
             tenantData.arrival_date = arrival_date;
             tenantData.period_of_stay = parseInt(period_of_stay, 10);
             const parsedCount = parseInt(number_of_tenants);
@@ -378,19 +382,46 @@ const updateTenant = async (req, res) => {
             otherDocuments: req.files?.otherDocuments || []
         };
 
-        const tenant = await tenantService.updateTenant(id, tenantData, files);
+        // paid_from / paid_till sent by older clients are ignored on purpose: a profile edit never changes
+        // payments. A NEW payment is recorded only when "new_payment" is sent (JSON object or JSON string).
+        let newPayment = null;
+        const rawNew = req.body.new_payment;
+        if (role === 'tenant' && rawNew !== undefined && rawNew !== null && String(rawNew).trim() !== '' && String(rawNew) !== 'null') {
+            try {
+                newPayment = typeof rawNew === 'string' ? JSON.parse(rawNew) : rawNew;
+            } catch (_) {
+                return res.status(400).json({ success: false, message: "The new payment details could not be read.", code: "VALIDATION" });
+            }
+            if (!newPayment || typeof newPayment !== 'object') newPayment = null;
+        }
+
+        const tenant = await tenantService.updateTenant(id, tenantData, files, {
+            adminId: req.admin ? req.admin.id : null,
+            newPayment
+        });
+
+        if (newPayment) {
+            try {
+                await require("../services/activity.log.service").adminAction(req, "tenant_payment_recorded", "tenants", {
+                    tenantId: Number(id), entityType: "tenant", entityId: Number(id),
+                    metadata: { with_profile_edit: true, amount: newPayment.amount, paid_from: newPayment.paid_from, paid_till: newPayment.paid_till }
+                });
+            } catch (_) { /* audit is best effort */ }
+        }
 
         return res.status(200).json({
             success: true,
-            message: `${role} updated successfully`,
+            message: newPayment ? `${role} updated and payment recorded successfully` : `${role} updated successfully`,
             data: tenant
         });
 
     } catch (error) {
         console.error("Update Tenant Error:", error);
-        return res.status(400).json({
+        const isPay = error.name === "RentPaymentError";
+        return res.status(isPay ? error.status : 400).json({
             success: false,
-            message: error.message || "Internal server error"
+            message: error.message || "Internal server error",
+            ...(isPay ? { code: error.code, details: error.details || undefined } : {})
         });
     }
 };

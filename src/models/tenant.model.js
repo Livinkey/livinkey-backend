@@ -632,6 +632,8 @@ const updateTenantPassword = async (connection, tenantId, hashedPassword) => {
     return result.affectedRows;
 };
 
+// NOTE: paid_from / paid_till are deliberately NOT written here. They are derived from the payment
+// ledger by services/rent.payment.service.js, so a profile edit can never change them.
 const updateTenantDetails = async (connection, tenantId, detailsData) => {
     const [result] = await connection.execute(
         `
@@ -646,8 +648,6 @@ const updateTenantDetails = async (connection, tenantId, detailsData) => {
             rent = ?,
             security_fee = ?,
             payment_date = ?,
-            paid_from = ?,
-            paid_till = ?,
             arrival_date = ?,
             period_of_stay = ?
         WHERE tenant_id = ?
@@ -662,8 +662,6 @@ const updateTenantDetails = async (connection, tenantId, detailsData) => {
             detailsData.rent,
             detailsData.security_fee,
             detailsData.payment_date,
-            toDateOrNull(detailsData.paid_from),
-            toDateOrNull(detailsData.paid_till),
             toDateOrNull(detailsData.arrival_date),
             detailsData.period_of_stay || null,
             tenantId

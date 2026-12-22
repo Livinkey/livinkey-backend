@@ -243,6 +243,36 @@ router.post(
     tenantController.permanentDeleteTenantsBulk
 );
 
+// ============ RENT PAYMENTS (record / correct / void; profile edits never touch payments) ============
+const rentPaymentController = require("../controllers/tenant.rent.payment.controller");
+
+router.get(
+    "/:id/rent-payments",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("tenants", "view"),
+    rentPaymentController.list
+);
+router.post(
+    "/:id/rent-payments",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("tenants", "edit"),
+    rentPaymentController.record
+);
+router.put(
+    "/:id/rent-payments/:paymentId",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("tenants", "edit"),
+    rentPaymentController.correct
+);
+// Voiding reverses money, so it also needs the "delete" right on bills (super admins always have it).
+router.delete(
+    "/:id/rent-payments/:paymentId",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("tenants", "edit"),
+    permissionMiddleware("bills", "delete"),
+    rentPaymentController.void
+);
+
 // FULL DETAILS (View) - tenants.view
 router.get(
     "/:id/full",

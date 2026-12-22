@@ -44,204 +44,10 @@ const toDateOrNull = (value) => {
     return value;
 };
 
-// Keep the paid period, bill and payment ledger synchronized when an admin edits a tenant.
-// Auto-created initial rent is recorded as a verified cash payment (cash_payments +
-// bill_payments with CASH-{id} transaction_id) so the payments UI shows Type=Cash Payment,
-// Gateway/Method=cash, and Status=verified — not pending Online Payment.
-const syncInitialRentPayment = async (connection, tenantId, tenantData, fallbackCreatedBy) => {
-    const paidFromValue = toDateOrNull(tenantData.paid_from);
-    const paidTillValue = toDateOrNull(tenantData.paid_till);
-    const rentAmount = Number(tenantData.rent);
-
-    // Clearing either date does not erase a historical payment automatically.
-    if (!paidFromValue || !paidTillValue || !Number.isFinite(rentAmount) || rentAmount <= 0) return;
-
-    const paidFrom = String(paidFromValue).slice(0, 10);
-    const paidTill = String(paidTillValue).slice(0, 10);
-    const fromDate = new Date(`${paidFrom}T00:00:00Z`);
-    const tillDate = new Date(`${paidTill}T00:00:00Z`);
-    if (Number.isNaN(fromDate.getTime()) || Number.isNaN(tillDate.getTime()) || tillDate < fromDate) {
-        throw new Error('Paid-till date must be on or after paid-from date');
-    }
-
-    const billingMonth = `${fromDate.getUTCFullYear()}-${String(fromDate.getUTCMonth() + 1).padStart(2, '0')}`;
-
-    const [creatorRows] = await connection.execute('SELECT created_by FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
-    const createdBy = tenantData.created_by || fallbackCreatedBy || creatorRows[0]?.created_by;
-    if (!createdBy) throw new Error('Unable to determine the admin who created this tenant for the rent bill.');
-
-    // Helper: create (or reuse) a verified cash payment + matching bill_payments ledger row.
-    // Uses notes='INITIAL-RENT' so we can find and update the same auto-payment on re-edit.
-    const ensureVerifiedCashPayment = async (billId, amount) => {
-        // Prefer an existing INITIAL-RENT cash row for this bill
-        const [existingCash] = await connection.execute(
-            `SELECT id FROM cash_payments
-             WHERE bill_id = ? AND notes = 'INITIAL-RENT'
-             ORDER BY id DESC LIMIT 1 FOR UPDATE`,
-            [billId]
-        );
-
-        if (existingCash.length) {
-            const cashId = existingCash[0].id;
-            await connection.execute(
-                `UPDATE cash_payments
-                 SET amount = ?, paid_from = ?, paid_till = ?, status = 'verified', verified_by = ?
-                 WHERE id = ?`,
-                [amount, paidFrom, paidTill, createdBy, cashId]
-            );
-            // Keep bill_payments ledger in sync (CASH-{id} or legacy INITIAL-RENT-*)
-            const [ledgerRows] = await connection.execute(
-                `SELECT id FROM bill_payments
-                 WHERE bill_id = ?
-                   AND (transaction_id = ? OR transaction_id LIKE ?)
-                 ORDER BY id DESC LIMIT 1 FOR UPDATE`,
-                [billId, `CASH-${cashId}`, `INITIAL-RENT-${tenantId}-%`]
-            );
-            if (ledgerRows.length) {
-                await connection.execute(
-                    `UPDATE bill_payments
-                     SET amount = ?, payment_method = 'cash', transaction_id = ?,
-                         paid_from = ?, paid_till = ?, is_partial = 0
-                     WHERE id = ?`,
-                    [amount, `CASH-${cashId}`, paidFrom, paidTill, ledgerRows[0].id]
-                );
-            } else {
-                await BillModel.createBillPayment(connection, {
-                    bill_id: billId,
-                    amount,
-                    payment_method: 'cash',
-                    transaction_id: `CASH-${cashId}`,
-                    is_partial: 0,
-                    paid_from: paidFrom,
-                    paid_till: paidTill
-                });
-            }
-            return cashId;
-        }
-
-        // Also handle legacy ledger-only INITIAL-RENT rows (no cash_payments yet)
-        const [legacyLedger] = await connection.execute(
-            `SELECT id FROM bill_payments
-             WHERE bill_id = ? AND transaction_id LIKE ?
-             ORDER BY id DESC LIMIT 1 FOR UPDATE`,
-            [billId, `INITIAL-RENT-${tenantId}-%`]
-        );
-
-        const cashPaymentId = await BillModel.createCashPayment(connection, {
-            bill_id: billId,
-            tenant_id: tenantId,
-            amount,
-            paid_from: paidFrom,
-            paid_till: paidTill,
-            verified_by: createdBy,
-            otp: 'ADMIN',
-            notes: 'INITIAL-RENT'
-        });
-
-        if (legacyLedger.length) {
-            await connection.execute(
-                `UPDATE bill_payments
-                 SET amount = ?, payment_method = 'cash', transaction_id = ?,
-                     paid_from = ?, paid_till = ?, is_partial = 0
-                 WHERE id = ?`,
-                [amount, `CASH-${cashPaymentId}`, paidFrom, paidTill, legacyLedger[0].id]
-            );
-        } else {
-            await BillModel.createBillPayment(connection, {
-                bill_id: billId,
-                amount,
-                payment_method: 'cash',
-                transaction_id: `CASH-${cashPaymentId}`,
-                is_partial: 0,
-                paid_from: paidFrom,
-                paid_till: paidTill
-            });
-        }
-        return cashPaymentId;
-    };
-
-    // Find existing auto-created initial-rent bill (via cash notes or legacy INITIAL-RENT marker)
-    const [autoRows] = await connection.execute(
-        `SELECT b.id AS bill_id
-         FROM bills b
-         WHERE b.tenant_id = ? AND b.deleted_at IS NULL
-           AND (
-             EXISTS (
-               SELECT 1 FROM cash_payments cp
-               WHERE cp.bill_id = b.id AND cp.notes = 'INITIAL-RENT'
-             )
-             OR EXISTS (
-               SELECT 1 FROM bill_payments bp
-               WHERE bp.bill_id = b.id AND bp.transaction_id LIKE ?
-             )
-           )
-         ORDER BY b.id DESC LIMIT 1 FOR UPDATE`,
-        [tenantId, `INITIAL-RENT-${tenantId}-%`]
-    );
-
-    if (autoRows.length) {
-        const billId = autoRows[0].bill_id;
-        await connection.execute(
-            `UPDATE bills SET room_id = ?, billing_month = ?, period_from = ?, period_till = ?,
-             rent_amount = ?, electricity_amount = 0, maintenance_amount = 0, other_charges = 0,
-             total_amount = ?, paid_amount = ?, status = 'paid', valid_until = ?, fine_start_date = ?,
-             fine_amount = 0, max_fine = 0 WHERE id = ?`,
-            [tenantData.room_id, billingMonth, paidFrom, paidTill, rentAmount, rentAmount, rentAmount, paidTill, paidTill, billId]
-        );
-        await ensureVerifiedCashPayment(billId, rentAmount);
-        return;
-    }
-
-    // If a matching rent-only bill already exists, settle its remaining balance rather
-    // than creating a duplicate bill. Bills with additional charges are left untouched.
-    const [matchingBills] = await connection.execute(
-        `SELECT b.id, b.total_amount, b.paid_amount
-         FROM bills b
-         WHERE b.tenant_id = ? AND b.room_id = ? AND b.period_from = ? AND b.period_till = ?
-           AND b.deleted_at IS NULL AND ABS(b.total_amount - ?) < 0.01
-         ORDER BY b.id DESC LIMIT 1 FOR UPDATE`,
-        [tenantId, tenantData.room_id, paidFrom, paidTill, rentAmount]
-    );
-    if (matchingBills.length) {
-        const bill = matchingBills[0];
-        const alreadyPaid = Number(bill.paid_amount || 0);
-        const remaining = Math.max(0, rentAmount - alreadyPaid);
-        if (remaining > 0) {
-            // Avoid duplicate INITIAL-RENT cash for this bill
-            const [existingMarker] = await connection.execute(
-                `SELECT id FROM cash_payments
-                 WHERE bill_id = ? AND notes = 'INITIAL-RENT' LIMIT 1 FOR UPDATE`,
-                [bill.id]
-            );
-            if (!existingMarker.length) {
-                await ensureVerifiedCashPayment(bill.id, remaining);
-                await connection.execute(
-                    `UPDATE bills SET paid_amount = ?, status = ? WHERE id = ?`,
-                    [
-                        Math.min(rentAmount, alreadyPaid + remaining),
-                        alreadyPaid + remaining >= rentAmount ? 'paid' : 'partially_paid',
-                        bill.id
-                    ]
-                );
-            }
-        }
-        return;
-    }
-
-    const billId = await BillModel.createBill(connection, {
-        tenant_id: tenantId, room_id: tenantData.room_id, billing_month: billingMonth,
-        period_from: paidFrom, period_till: paidTill, rent_amount: rentAmount,
-        electricity_amount: 0, maintenance_amount: 0, other_charges: 0,
-        total_amount: rentAmount, sent_at: new Date(), valid_until: paidTill,
-        created_by: createdBy, fine_applied_days: 0, initial_email_sent: 0,
-        fine_start_date: paidTill, daily_fine_rate: 100, max_fine: 0
-    });
-    await ensureVerifiedCashPayment(billId, rentAmount);
-    await connection.execute(
-        `UPDATE bills SET status = 'paid', paid_amount = ? WHERE id = ?`,
-        [rentAmount, billId]
-    );
-};
+// Money is handled ONLY by services/rent.payment.service.js (record / correct / void).
+// Creating a tenant records the move-in rent once (when it was collected); editing a tenant
+// never touches bills, payments or the paid window.
+const RentPayments = require("./rent.payment.service");
 
 const createTenant = async (tenantData, files = {}) => {
     const connection = await db.getConnection();
@@ -317,6 +123,7 @@ const createTenant = async (tenantData, files = {}) => {
                 }
             }
 
+            await RentPayments.ensureRentPaymentSchema();
             // Use toDateOrNull for all date fields
             await TenantModel.createTenantDetails(connection, {
                 tenant_id: tenantId,
@@ -331,8 +138,9 @@ const createTenant = async (tenantData, files = {}) => {
                 rent: tenantData.rent,
                 security_fee: tenantData.security_fee,
                 payment_date: tenantData.payment_date,
-                paid_from: toDateOrNull(tenantData.paid_from),
-                paid_till: toDateOrNull(tenantData.paid_till),
+                // Only a collected move-in rent sets the paid window (recordInitialRent keeps it in sync).
+                paid_from: tenantData.rent_collected === false ? null : toDateOrNull(tenantData.paid_from),
+                paid_till: tenantData.rent_collected === false ? null : toDateOrNull(tenantData.paid_till),
                 arrival_date: toDateOrNull(tenantData.arrival_date),
                 period_of_stay: tenantData.period_of_stay,
                 document_url: documentUrl,
@@ -340,8 +148,18 @@ const createTenant = async (tenantData, files = {}) => {
                 document_resource_type: documentResourceType
             });
 
-            // Record the entered paid period in the bill and payment ledger.
-            await syncInitialRentPayment(connection, tenantId, tenantData, tenantData.created_by);
+            // Move-in rent: recorded exactly once, and only when the admin says it was collected.
+            // (rent_collected defaults to true so older clients behave as before.)
+            if (tenantData.rent_collected !== false) {
+                await RentPayments.recordInitialRent(connection, {
+                    tenantId,
+                    roomId: tenantData.room_id,
+                    adminId: tenantData.created_by,
+                    rent: tenantData.rent,
+                    paidFrom: tenantData.paid_from,
+                    paidTill: tenantData.paid_till
+                });
+            }
 
             try {
                 await incrementRoomOccupancy(connection, tenantData.room_id, numberOfTenants);
@@ -466,7 +284,9 @@ const getGuestStats = async () => {
     return await TenantModel.getGuestStats();
 };
 
-const updateTenant = async (tenantId, tenantData, files = {}) => {
+// context: { adminId, newPayment } - newPayment optionally records ONE new rent payment in the same
+// transaction as the profile edit (all-or-nothing). Without it, no payment is ever touched.
+const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
     const connection = await db.getConnection();
 
     try {
@@ -489,6 +309,12 @@ const updateTenant = async (tenantId, tenantData, files = {}) => {
         );
         if (existingPhone) {
             throw new Error(`Phone number "${tenantData.country_code}${tenantData.phone}" is already registered`);
+        }
+
+        // Validate an optional new payment BEFORE anything with side effects (uploads) happens.
+        let preparedPayment = null;
+        if (tenantData.role === 'tenant' && context.newPayment) {
+            preparedPayment = await RentPayments.prepareRecord(connection, tenantId, context.newPayment);
         }
 
         await TenantModel.updateTenant(connection, tenantId, {
@@ -559,15 +385,19 @@ const updateTenant = async (tenantId, tenantData, files = {}) => {
                 rent: tenantData.rent,
                 security_fee: tenantData.security_fee,
                 payment_date: tenantData.payment_date,
-                paid_from: toDateOrNull(tenantData.paid_from),
-                paid_till: toDateOrNull(tenantData.paid_till),
                 arrival_date: toDateOrNull(tenantData.arrival_date),
                 period_of_stay: tenantData.period_of_stay
             });
 
-            // Editing paid_from/paid_till or rent updates the existing auto-payment
-            // in place; it never creates a duplicate on repeated edits.
-            await syncInitialRentPayment(connection, tenantId, tenantData, existingTenant.created_by);
+            // Profile edits never create or change a payment. A new payment is recorded only when the
+            // admin explicitly asked for one in this request.
+            if (preparedPayment) {
+                await RentPayments.applyRecord(connection, tenantId, preparedPayment, {
+                    adminId: context.adminId,
+                    roomId: tenantData.room_id,
+                    source: RentPayments.SOURCE.ADMIN
+                });
+            }
 
             if (roomChanged) {
                 try {
