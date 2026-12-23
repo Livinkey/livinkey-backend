@@ -429,6 +429,8 @@ const getTenantDocuments = async (tenantId) => {
             id,
             document_url,
             document_public_id,
+            original_public_id,
+            original_resource_type,
             document_resource_type,
             document_type,
             created_at

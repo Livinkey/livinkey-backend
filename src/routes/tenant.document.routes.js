@@ -44,6 +44,11 @@ adminRouter.post("/:documentId/review", permissionMiddleware("documents", "edit"
 adminRouter.put("/:documentId/efrro-dates", permissionMiddleware("documents", "edit"), tenantDocumentController.setEfrroDates);
 adminRouter.post("/:documentId/efrro-rescan", permissionMiddleware("documents", "edit"), tenantDocumentController.rescanEfrro);
 
+// CROP / RESTORE - Requires documents.edit permission (super admins always)
+adminRouter.get("/:documentId/crop", permissionMiddleware("documents", "edit"), tenantDocumentController.getCropEditor);
+adminRouter.post("/:documentId/crop", permissionMiddleware("documents", "edit"), tenantDocumentController.cropDocument);
+adminRouter.delete("/:documentId/crop", permissionMiddleware("documents", "edit"), tenantDocumentController.restoreDocument);
+
 // GET ALL DOCUMENTS - Requires documents.view permission
 adminRouter.get(
     "/all",

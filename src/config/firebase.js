@@ -333,8 +333,7 @@ const deactivateDeadTokens = async (tokens, responses) => {
     (responses || []).forEach((r, i) => {
       const code = r && r.error && r.error.code;
       if (code === 'messaging/registration-token-not-registered' ||
-          code === 'messaging/invalid-registration-token' ||
-          code === 'messaging/invalid-argument') {
+          code === 'messaging/invalid-registration-token') {
         dead.push(tokens[i]);
       }
     });
@@ -388,7 +387,7 @@ const probeInstalledDevices = async (opts = {}) => {
             WHERE fcm_token IN (?)`, [dead]);
         uninstalled += dead.length;
       }
-      await db.query(`UPDATE tenant_devices SET last_probe_at = NOW() WHERE fcm_token IN (?)`, [chunk]);
+      await db.query(`UPDATE tenant_devices SET last_probe_at = NOW(), updated_at = updated_at WHERE fcm_token IN (?)`, [chunk]);
     } catch (e) {
       console.error('Install probe chunk failed:', e.message);
     }

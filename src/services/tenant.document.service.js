@@ -1,7 +1,7 @@
 const db = require("../config/db");
 const TenantDocumentModel = require("../models/tenant.document.model");
 const TenantModel = require("../models/tenant.model");
-const { uploadFile, deleteFile } = require("./upload.service");
+const { uploadFile, deleteFile, deleteDocumentFiles } = require("./upload.service");
 const { INTERNATIONAL_DOCUMENTS, NATIONAL_DOCUMENTS, VEHICLE_DOCUMENTS, VEHICLE_DOCUMENT_KEYS, DOCUMENT_TYPES, LEGACY_ALIASES } = require("../config/document.types");
 const fs = require('fs');
 const path = require('path');
@@ -47,10 +47,8 @@ const reviewDocument = async (documentId, action, note, admin, { waitForScan = t
         await TenantDocumentModel.setReview(documentId, status, cleanNote, admin.id);
     } else {
         // Rejected files are deleted automatically (storage + database); the tenant is told why and re-uploads.
-        if (doc.document_public_id) {
-            try { await deleteFile(doc.document_public_id, doc.document_resource_type); }
-            catch (e) { console.error('Rejected document file cleanup failed:', e.message); }
-        }
+        try { await deleteDocumentFiles(doc); }
+        catch (e) { console.error('Rejected document file cleanup failed:', e.message); }
         const conn = await db.getConnection();
         try { await TenantDocumentModel.deleteDocument(conn, documentId, doc.tenant_id); }
         finally { conn.release(); }
@@ -163,9 +161,9 @@ const uploadDocument = async (tenantId, documentType, file) => {
 
         await connection.commit();
 
-        if (replacedOld && replacedOld.document_public_id) {
-            deleteFile(replacedOld.document_public_id, replacedOld.document_resource_type).catch(() => {});
-        }
+        if (replacedOld) deleteDocumentFiles(replacedOld).catch(() => {});
+        // Trim the table / floor around the ID, in the background so the tenant's upload is not slowed.
+        require("./document.crop.service").queueAutoCrop(documentId, file);
         const document = await TenantDocumentModel.getDocumentById(documentId);
         notifyAdminsOfUpload(tenant, documentDefinition.label, document, !!replacedOld || isRenewal).catch(() => {});
         return document;
@@ -261,7 +259,7 @@ const deleteDocumentByTenant = async (documentId, tenantId) => {
         // Delete from Cloudinary
         if (document.document_public_id) {
             try {
-                await deleteFile(document.document_public_id, document.document_resource_type);
+                await deleteDocumentFiles(document);
             } catch (error) {
                 console.error("Failed to delete from Cloudinary:", error);
             }
@@ -298,7 +296,7 @@ const deleteDocumentByAdmin = async (documentId) => {
         // Delete from Cloudinary
         if (document.document_public_id) {
             try {
-                await deleteFile(document.document_public_id, document.document_resource_type);
+                await deleteDocumentFiles(document);
             } catch (error) {
                 console.error("Failed to delete from Cloudinary:", error);
             }
@@ -334,7 +332,7 @@ const deleteAllDocumentsByAdmin = async (tenantId) => {
         for (const doc of documents) {
             if (doc.document_public_id) {
                 try {
-                    await deleteFile(doc.document_public_id, doc.document_resource_type);
+                    await deleteDocumentFiles(doc);
                 } catch (error) {
                     console.error("Failed to delete from Cloudinary:", error);
                 }

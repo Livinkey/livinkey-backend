@@ -1,5 +1,6 @@
 const db = require("../config/db");
 
+const { APP_DEVICES } = require("../services/app.presence.service");
 const create = async ({
     tenantId = null,
     guestId = null,
@@ -56,10 +57,10 @@ const list = async (filters = {}) => {
     if (filters.module) { query += " AND al.module = ?"; params.push(filters.module); }
     if (filters.action) { query += " AND al.action = ?"; params.push(filters.action); }
     if (filters.app_status === "installed") {
-        query += " AND EXISTS (SELECT 1 FROM tenant_devices td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)";
+        query += ` AND EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
     }
     if (filters.app_status === "not_installed") {
-        query += " AND NOT EXISTS (SELECT 1 FROM tenant_devices td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)";
+        query += ` AND NOT EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
     }
     if (filters.from) { query += " AND al.created_at >= ?"; params.push(`${filters.from} 00:00:00`); }
     if (filters.to) { query += " AND al.created_at <= ?"; params.push(`${filters.to} 23:59:59`); }
@@ -100,8 +101,8 @@ const count = async (filters = {}) => {
     if (filters.actor_type) { query += " AND al.actor_type = ?"; params.push(filters.actor_type); }
     if (filters.module) { query += " AND al.module = ?"; params.push(filters.module); }
     if (filters.action) { query += " AND al.action = ?"; params.push(filters.action); }
-    if (filters.app_status === "installed") query += " AND EXISTS (SELECT 1 FROM tenant_devices td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)";
-    if (filters.app_status === "not_installed") query += " AND NOT EXISTS (SELECT 1 FROM tenant_devices td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)";
+    if (filters.app_status === "installed") query += ` AND EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
+    if (filters.app_status === "not_installed") query += ` AND NOT EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
     if (filters.from) { query += " AND al.created_at >= ?"; params.push(`${filters.from} 00:00:00`); }
     if (filters.to) { query += " AND al.created_at <= ?"; params.push(`${filters.to} 23:59:59`); }
     if (filters.exclude_auth === "1" || filters.exclude_auth === 1 || filters.exclude_auth === true) {
@@ -126,7 +127,7 @@ const getStats = async () => {
             COUNT(DISTINCT t.id) AS total_tenants,
             COUNT(DISTINCT CASE WHEN td.tenant_id IS NOT NULL THEN t.id END) AS installed_tenants
         FROM tenants t
-        LEFT JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        LEFT JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
         WHERE t.role IN ('tenant','guest') AND t.is_active = 1
     `);
     const [pgs] = await db.execute(`
@@ -136,7 +137,7 @@ const getStats = async () => {
         FROM pgs p
         LEFT JOIN tenant_details d ON d.pg_id = p.id
         LEFT JOIN tenants t ON t.id = d.tenant_id AND t.is_active = 1
-        LEFT JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        LEFT JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
         GROUP BY p.id, p.name
         ORDER BY p.name
     `);
@@ -144,7 +145,7 @@ const getStats = async () => {
     const [platforms] = await db.execute(`
         SELECT td.device_type AS platform, COUNT(DISTINCT t.id) AS users
         FROM tenants t
-        INNER JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        INNER JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
         WHERE t.role IN ('tenant','guest') AND t.is_active = 1
         GROUP BY td.device_type
     `);
@@ -153,9 +154,9 @@ const getStats = async () => {
         SELECT td.device_type AS platform,
                COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown') AS version,
                COUNT(DISTINCT t.id) AS users,
-               MAX(COALESCE(td.last_opened_at, td.last_seen_at, td.updated_at)) AS last_seen
+               MAX(COALESCE(td.last_opened_at, td.last_seen_at, td.created_at)) AS last_seen
         FROM tenants t
-        INNER JOIN tenant_devices td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
+        INNER JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
         WHERE t.role IN ('tenant','guest') AND t.is_active = 1
         GROUP BY td.device_type, COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown')
         ORDER BY users DESC, last_seen DESC

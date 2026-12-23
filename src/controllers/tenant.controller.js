@@ -785,7 +785,7 @@ const getTenantFullDetails = async (req, res) => {
                  ORDER BY b.created_at DESC LIMIT 12`, [id, id]))[0], []),
             safe(async () => (await db.execute(
                 `SELECT device_type, app_version, is_active, last_opened_at, last_seen_at, logged_out_at, uninstalled_at, created_at
-                 FROM tenant_devices WHERE tenant_id = ? ORDER BY COALESCE(last_opened_at, last_seen_at, updated_at) DESC LIMIT 5`, [id]))[0], []),
+                 FROM ${require("../services/app.presence.service").APP_DEVICES} d WHERE d.tenant_id = ? ORDER BY COALESCE(last_opened_at, last_seen_at, created_at) DESC LIMIT 5`, [id]))[0], []),
             safe(async () => person.room_id ? (await db.execute(
                 `SELECT t.id, t.full_name, t.phone FROM tenant_details td INNER JOIN tenants t ON t.id = td.tenant_id
                  WHERE td.room_id = ? AND td.tenant_id <> ? AND t.is_active = 1 AND (t.status IS NULL OR t.status = 'active')`, [person.room_id, id]))[0] : [], []),
@@ -819,7 +819,7 @@ const getTenantFullDetails = async (req, res) => {
                     logged_in: liveDevices.some(d => Number(d.is_active) === 1),
                     last_opened_at: lastOpened,
                     app_version: (liveDevices[0] && liveDevices[0].app_version) || null,
-                    platform: (liveDevices[0] && liveDevices[0].device_type) || (devices[0] && devices[0].device_type) || null,
+                    platform: (liveDevices.length ? liveDevices[0].device_type : devices[0] && devices[0].device_type) || null,
                     platforms: [...new Set(liveDevices.map(d => d.device_type).filter(Boolean))],
                     devices
                 }
@@ -851,6 +851,7 @@ const blockTenant = async (req, res) => {
         require("../utils/auth.core").invalidateAccount(id, false);
 
         // Stop pushes to a blocked tenant's devices (keep install status intact)
+        try { await db.execute(`UPDATE tenant_app_seen SET logged_out_at = NOW() WHERE tenant_id = ?`, [id]); } catch (_) {}
         try { await db.execute(`UPDATE tenant_devices SET is_active = 0 WHERE tenant_id = ?`, [id]); } catch (_) {}
 
         try {

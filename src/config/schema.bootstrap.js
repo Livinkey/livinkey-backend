@@ -180,6 +180,13 @@ async function ensureSchema() {
             await conn.query(`UPDATE tenant_documents SET review_status='approved', admin_seen_at=NOW() WHERE deleted_at IS NULL`);
         }
 
+        // Document cropping: the tenant's upload is kept next to the cropped copy
+        for (const [col, type] of [
+            ["original_url", "VARCHAR(500)"], ["original_public_id", "VARCHAR(255)"], ["original_resource_type", "VARCHAR(20)"],
+            ["original_file_name", "VARCHAR(255)"], ["original_file_size", "INT"], ["crop_source", "VARCHAR(10)"],
+            ["cropped_by", "INT"], ["cropped_at", "DATETIME"], ["crop_meta", "TEXT"]
+        ]) await addColumnIfMissing(conn, "tenant_documents", col, `${col} ${type} NULL`);
+
         // e-FRRO validity read automatically from the approved document
         await addColumnIfMissing(conn, "tenant_documents", "efrro_scan_status", "efrro_scan_status VARCHAR(20) NULL");
         await addColumnIfMissing(conn, "tenant_documents", "efrro_detected_from", "efrro_detected_from DATE NULL");
@@ -259,6 +266,25 @@ async function ensureSchema() {
         await addColumnIfMissing(conn, "tenant_devices", "logged_out_at", "logged_out_at DATETIME NULL");
         await addColumnIfMissing(conn, "tenant_devices", "uninstalled_at", "uninstalled_at DATETIME NULL");
         await addColumnIfMissing(conn, "tenant_devices", "last_probe_at", "last_probe_at DATETIME NULL");
+        // App seen through signed-in requests (works even when push registration failed)
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS tenant_app_seen (
+                tenant_id INT NOT NULL PRIMARY KEY,
+                first_seen_at DATETIME NOT NULL,
+                last_seen_at DATETIME NOT NULL,
+                logged_out_at DATETIME NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `).catch(e => console.error("tenant_app_seen:", e.message));
+        // Fill it from the app activity already on record, so existing users show up straight away.
+        await conn.query(`
+            INSERT IGNORE INTO tenant_app_seen (tenant_id, first_seen_at, last_seen_at)
+            SELECT t.id, MIN(al.created_at), MAX(al.created_at)
+              FROM activity_logs al
+             INNER JOIN tenants t ON t.id = COALESCE(al.tenant_id, al.guest_id)
+             WHERE al.actor_type IN ('tenant','guest') AND al.user_agent LIKE 'Dart/%'
+             GROUP BY t.id
+        `).catch(e => console.error("tenant_app_seen backfill:", e.message));
+
         // Existing rows: use their last update as the best-known "last seen"
         await conn.query(`UPDATE tenant_devices SET last_seen_at = updated_at WHERE last_seen_at IS NULL AND is_active = 1`)
             .catch(e => console.error("tenant_devices backfill:", e.message));

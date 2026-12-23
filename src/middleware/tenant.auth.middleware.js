@@ -1,4 +1,5 @@
 // middleware/tenant.auth.middleware.js
+const appPresence = require("../services/app.presence.service");
 const {
     sendAuthError, verifyRequestToken, assertAccountActive, enforcePasswordChangeScope, AuthError
 } = require("../utils/auth.core");
@@ -12,6 +13,7 @@ const tenantAuthMiddleware = async (req, res, next) => {
         await enforcePasswordChangeScope(decoded, req);
         await assertAccountActive(decoded);
         req.tenant = decoded;
+        appPresence.record(req, decoded.id);
         next();
     } catch (error) {
         return sendAuthError(res, error);

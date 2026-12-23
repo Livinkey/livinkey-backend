@@ -509,7 +509,30 @@ const getReviewSummary = async (req, res) => {
     } catch (error) { return res.status(500).json({ success: false, message: 'Could not load the summary.' }); }
 };
 
+// ============ CROPPING (admins with documents.edit) ============
+const cropping = () => require('../services/document.crop.service');
+const cropHandler = (work, action, message) => async (req, res) => {
+    try {
+        const data = await work(req);
+        if (action) {
+            require('../services/activity.log.service')
+                .adminAction(req, action, 'documents', { entityType: 'document', entityId: Number(req.params.documentId), tenantId: data.tenant_id })
+                .catch(() => {});
+        }
+        return res.json({ success: true, message, data });
+    } catch (error) {
+        console.error('Document crop error:', error.message);
+        return res.status(error.status || 400).json({ success: false, message: error.message || 'Could not crop the document.' });
+    }
+};
+const getCropEditor = cropHandler((req) => cropping().editorData(req.params.documentId));
+const cropDocument = cropHandler((req) => cropping().cropByAdmin(req.params.documentId, req.body, req.admin), 'document_cropped', 'Document cropped.');
+const restoreDocument = cropHandler((req) => cropping().restoreOriginal(req.params.documentId), 'document_crop_restored', 'Original restored.');
+
 module.exports = {
+    getCropEditor,
+    cropDocument,
+    restoreDocument,
     reviewDocumentAdmin,
     reviewDocumentsBulk,
     setEfrroDates,

@@ -53,6 +53,12 @@ const deleteFile = async (publicId, resourceType) => {
     }
 };
 
+/** A tenant document may have two files: the cropped one and the original upload. */
+const deleteDocumentFiles = async (doc) => {
+    if (doc.original_public_id) await deleteFile(doc.original_public_id, doc.original_resource_type);
+    await deleteFile(doc.document_public_id, doc.document_resource_type);
+};
+
 const deleteMultipleFiles = async (files) => {
     const results = [];
     for (const file of files) {
@@ -71,5 +77,6 @@ const deleteMultipleFiles = async (files) => {
 module.exports = {
     uploadFile,
     deleteFile,
+    deleteDocumentFiles,
     deleteMultipleFiles
 };

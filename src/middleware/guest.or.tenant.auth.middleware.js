@@ -5,6 +5,7 @@
  * - Rejects admin tokens (admins shouldn't access guest routes)
  * Used by guest routes that also work for tenants using "Enter as Guest".
  */
+const appPresence = require("../services/app.presence.service");
 const {
     sendAuthError, verifyRequestToken, assertAccountActive, enforcePasswordChangeScope, AuthError
 } = require("../utils/auth.core");
@@ -19,6 +20,7 @@ const guestOrTenantAuthMiddleware = async (req, res, next) => {
         await assertAccountActive(decoded);
         if (decoded.role === "guest") req.guest = decoded;
         else req.tenant = decoded;
+        appPresence.record(req, decoded.id);
         next();
     } catch (error) {
         return sendAuthError(res, error);

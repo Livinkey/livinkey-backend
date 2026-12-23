@@ -429,6 +429,7 @@ const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
                 for (const doc of oldDocuments) {
                     try {
                         await deleteFile(doc.document_public_id, doc.document_resource_type);
+                        if (doc.original_public_id) await deleteFile(doc.original_public_id, doc.original_resource_type);
                     } catch (error) {
                         console.error("Failed to delete old additional document:", error);
                     }
@@ -658,12 +659,13 @@ const permanentDeleteTenant = async (tenantId) => {
 
         // Include soft-deleted docs
         const [docs] = await connection.execute(
-            `SELECT document_public_id, document_resource_type FROM tenant_documents WHERE tenant_id = ?`,
+            `SELECT document_public_id, document_resource_type, original_public_id, original_resource_type FROM tenant_documents WHERE tenant_id = ?`,
             [tenantId]
         );
         for (const doc of docs) {
             try {
                 await deleteFile(doc.document_public_id, doc.document_resource_type);
+                if (doc.original_public_id) await deleteFile(doc.original_public_id, doc.original_resource_type);
             } catch (error) {
                 console.error("Failed to delete document:", error);
             }
