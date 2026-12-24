@@ -1,6 +1,13 @@
 const db = require("../config/db");
 
-const { APP_DEVICES } = require("../services/app.presence.service");
+const appStatus = require("../services/app.status.service");
+
+/** "Installed / Removed / ..." filter: resolved to people first, using the same rules as the user list. */
+const appFilter = async (value) => {
+    const ids = await appStatus.idsFor(value);
+    if (!ids) return "";
+    return ids.length ? ` AND COALESCE(al.tenant_id, al.guest_id) IN (${ids.map(Number).join(",")})` : " AND 1=0";
+};
 const create = async ({
     tenantId = null,
     guestId = null,
@@ -56,12 +63,7 @@ const list = async (filters = {}) => {
     if (filters.actor_type) { query += " AND al.actor_type = ?"; params.push(filters.actor_type); }
     if (filters.module) { query += " AND al.module = ?"; params.push(filters.module); }
     if (filters.action) { query += " AND al.action = ?"; params.push(filters.action); }
-    if (filters.app_status === "installed") {
-        query += ` AND EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
-    }
-    if (filters.app_status === "not_installed") {
-        query += ` AND NOT EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
-    }
+    query += await appFilter(filters.app_status);
     if (filters.from) { query += " AND al.created_at >= ?"; params.push(`${filters.from} 00:00:00`); }
     if (filters.to) { query += " AND al.created_at <= ?"; params.push(`${filters.to} 23:59:59`); }
 
@@ -101,8 +103,7 @@ const count = async (filters = {}) => {
     if (filters.actor_type) { query += " AND al.actor_type = ?"; params.push(filters.actor_type); }
     if (filters.module) { query += " AND al.module = ?"; params.push(filters.module); }
     if (filters.action) { query += " AND al.action = ?"; params.push(filters.action); }
-    if (filters.app_status === "installed") query += ` AND EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
-    if (filters.app_status === "not_installed") query += ` AND NOT EXISTS (SELECT 1 FROM ${APP_DEVICES} td WHERE td.tenant_id = al.tenant_id AND td.uninstalled_at IS NULL)`;
+    query += await appFilter(filters.app_status);
     if (filters.from) { query += " AND al.created_at >= ?"; params.push(`${filters.from} 00:00:00`); }
     if (filters.to) { query += " AND al.created_at <= ?"; params.push(`${filters.to} 23:59:59`); }
     if (filters.exclude_auth === "1" || filters.exclude_auth === 1 || filters.exclude_auth === true) {
@@ -122,55 +123,16 @@ const getStats = async () => {
         FROM activity_logs
         WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
     `);
-    const [app] = await db.execute(`
-        SELECT
-            COUNT(DISTINCT t.id) AS total_tenants,
-            COUNT(DISTINCT CASE WHEN td.tenant_id IS NOT NULL THEN t.id END) AS installed_tenants
-        FROM tenants t
-        LEFT JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
-        WHERE t.role IN ('tenant','guest') AND t.is_active = 1
+    const [people] = await db.query(`
+        SELECT t.id, d.pg_id
+          FROM tenants t
+          LEFT JOIN tenant_details d ON d.tenant_id = t.id
+         WHERE t.role IN ('tenant','guest') AND t.is_active = 1
     `);
-    const [pgs] = await db.execute(`
-        SELECT p.id, p.name,
-               COUNT(DISTINCT t.id) AS total_users,
-               COUNT(DISTINCT CASE WHEN td.tenant_id IS NOT NULL THEN t.id END) AS installed_users
-        FROM pgs p
-        LEFT JOIN tenant_details d ON d.pg_id = p.id
-        LEFT JOIN tenants t ON t.id = d.tenant_id AND t.is_active = 1
-        LEFT JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
-        GROUP BY p.id, p.name
-        ORDER BY p.name
-    `);
-    // iPhone vs Android: people (not devices) who currently have the app. Someone with both phones counts in both rows.
-    const [platforms] = await db.execute(`
-        SELECT td.device_type AS platform, COUNT(DISTINCT t.id) AS users
-        FROM tenants t
-        INNER JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
-        WHERE t.role IN ('tenant','guest') AND t.is_active = 1
-        GROUP BY td.device_type
-    `);
-    // which app versions are out there (per platform), newest activity first among equals
-    const [versions] = await db.execute(`
-        SELECT td.device_type AS platform,
-               COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown') AS version,
-               COUNT(DISTINCT t.id) AS users,
-               MAX(COALESCE(td.last_opened_at, td.last_seen_at, td.created_at)) AS last_seen
-        FROM tenants t
-        INNER JOIN ${APP_DEVICES} td ON td.tenant_id = t.id AND td.uninstalled_at IS NULL
-        WHERE t.role IN ('tenant','guest') AND t.is_active = 1
-        GROUP BY td.device_type, COALESCE(NULLIF(TRIM(td.app_version), ''), 'unknown')
-        ORDER BY users DESC, last_seen DESC
-        LIMIT 20
-    `);
-    return {
-        last_30_days: rows[0] || {},
-        app_adoption: app[0] || {},
-        platforms,
-        versions,
-        per_pg: pgs
-    };
+    const [pgs] = await db.query(`SELECT id, name FROM pgs ORDER BY name`);
+    const figures = appStatus.adoption(people, pgs, await appStatus.load());
+    return { last_30_days: rows[0] || {}, ...figures };
 };
-
 
 /**
  * Permanently delete activity-log rows.

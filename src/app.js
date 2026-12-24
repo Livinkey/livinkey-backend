@@ -169,6 +169,7 @@ app.use("/api/tenant-notifications", tenantNotificationRoutes);
 app.use("/api/guest-notifications", guestNotificationRoutes);
 app.use("/api/admin-notifications", adminNotificationRoutes);
 app.use("/api/activity-logs", activityLogRoutes);
+app.use("/api/app", require("./routes/app.routes"));
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/livinkey-notices", livinkeyNoticeRoutes);

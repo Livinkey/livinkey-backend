@@ -1,5 +1,5 @@
 const db = require("../config/db");
-const { APP_DEVICES } = require("../services/app.presence.service");
+const appStatus = require("../services/app.status.service");
 const ActivityLog = require("../models/activity.log.model");
 const ActivityService = require("../services/activity.log.service");
 const TenantNotificationService = require("../services/tenant.notification.service");
@@ -24,17 +24,6 @@ const getUsers = async (req, res) => {
         const [rows] = await db.execute(`
             SELECT t.id, t.full_name, t.email, t.phone, t.role, t.is_active,
                    td.pg_id, p.name AS pg_name,
-                   EXISTS(SELECT 1 FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL) AS installed,
-                   EXISTS(SELECT 1 FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL AND d.is_active=1) AS logged_in,
-                   EXISTS(SELECT 1 FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NOT NULL)
-                       AND NOT EXISTS(SELECT 1 FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL) AS uninstalled,
-                   (SELECT MAX(COALESCE(d.last_opened_at, d.last_seen_at, d.created_at)) FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id) AS last_app_activity,
-                   (SELECT d.app_version FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.created_at) DESC LIMIT 1) AS app_version,
-                   COALESCE(
-                     (SELECT d.device_type FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.created_at) DESC LIMIT 1),
-                     (SELECT d.device_type FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND NOT EXISTS(SELECT 1 FROM ${APP_DEVICES} l WHERE l.tenant_id=t.id AND l.uninstalled_at IS NULL) ORDER BY COALESCE(d.last_opened_at, d.last_seen_at, d.created_at) DESC LIMIT 1)
-                   ) AS platform,
-                   (SELECT GROUP_CONCAT(DISTINCT d.device_type ORDER BY d.device_type) FROM ${APP_DEVICES} d WHERE d.tenant_id=t.id AND d.uninstalled_at IS NULL) AS platforms,
                    (SELECT al.action FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_action,
                    (SELECT al.created_at FROM activity_logs al WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_activity_at,
                    (SELECT COALESCE(al.actor_name, a.name, 'System') FROM activity_logs al LEFT JOIN admins a ON a.id=al.performed_by_admin_id WHERE (al.tenant_id=t.id OR al.guest_id=t.id) ORDER BY al.created_at DESC, al.id DESC LIMIT 1) AS recent_actor_name,
@@ -53,7 +42,11 @@ const getUsers = async (req, res) => {
             ORDER BY t.full_name
         `, [search, `%${search}%`, `%${search}%`, `%${search}%`, role, role, pg_id, pg_id,
             module, module, action, action, from, from, to, to]);
-        res.json({success:true,data:rows});
+        const map = await appStatus.load(rows.map(r => r.id));
+        res.json({success:true,data:rows.map(r => {
+            const { devices, ...app } = appStatus.of(map, r.id);
+            return { ...r, ...app };
+        })});
     } catch (e) {
         console.error("Activity users error:", e);
         res.status(500).json({success:false,message:"Internal server error"});
@@ -180,7 +173,7 @@ const recheckInstalls = async (req,res) => {
         const tenantId = req.body?.tenant_id ? Number(req.body.tenant_id) : null;
         const r = await Firebase.probeInstalledDevices(tenantId ? {tenantId} : {});
         if (r.skipped) return res.status(503).json({success:false,message:"Push service is not configured on the server, so installs cannot be re-checked."});
-        res.json({success:true,message:`Checked ${r.checked} device(s); ${r.uninstalled} found uninstalled.`,data:r});
+        res.json({success:true,message:`Checked ${r.checked} device(s); ${r.uninstalled} no longer reachable.`,data:r});
     } catch(e) {
         console.error("Install recheck error:",e);
         res.status(500).json({success:false,message:"Could not re-check installs."});

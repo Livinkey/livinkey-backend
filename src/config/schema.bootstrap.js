@@ -275,6 +275,21 @@ async function ensureSchema() {
                 logged_out_at DATETIME NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         `).catch(e => console.error("tenant_app_seen:", e.message));
+        // One row per installed copy of the app (newer builds send an install id with every request)
+        await addColumnIfMissing(conn, "tenant_devices", "install_id", "install_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL");
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS tenant_app_installs (
+                tenant_id INT NOT NULL,
+                install_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                platform VARCHAR(10) NULL,
+                app_version VARCHAR(40) NULL,
+                first_seen_at DATETIME NOT NULL,
+                last_seen_at DATETIME NOT NULL,
+                logged_out_at DATETIME NULL,
+                PRIMARY KEY (tenant_id, install_id),
+                KEY idx_tai_install (install_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `).catch(e => console.error("tenant_app_installs:", e.message));
         // Fill it from the app activity already on record, so existing users show up straight away.
         await conn.query(`
             INSERT IGNORE INTO tenant_app_seen (tenant_id, first_seen_at, last_seen_at)

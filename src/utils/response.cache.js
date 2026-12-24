@@ -71,7 +71,7 @@ function cacheJson({ ttlSeconds = 30, swrSeconds = 120 } = {}) {
 }
 
 /** Clear the cache after any successful write request. Mount once, before the routes. */
-const NOISY_WRITES = /(fcm-token|\/auth\/|notification|activity|chatbot|webhook|conversation|\/download-token|\/l\/)/i;
+const NOISY_WRITES = /(fcm-token|\/auth\/|notification|activity|chatbot|webhook|conversation|\/download-token|session-ended|\/l\/)/i;
 function invalidateOnWrite(req, res, next) {
     if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && !NOISY_WRITES.test(req.originalUrl)) {
         res.on("finish", () => { if (res.statusCode < 400) clear(); });

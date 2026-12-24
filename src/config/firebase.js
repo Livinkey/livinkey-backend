@@ -106,6 +106,7 @@ const saveFCMToken = async (tenantId, fcmToken, deviceType = 'android', opts = {
   // (an invalid one would make the whole registration - and so the "installed" tracking - fail for that phone).
   const dt = String(deviceType || '').trim().toLowerCase();
   deviceType = /^(ios|iphone|ipad|ipados|apple)$/.test(dt) ? 'ios' : (dt === 'web' ? 'web' : 'android');
+  const installId = opts.installId || null;
   const opened = opts.opened !== false; // default: registration happens on app open
 
   try {
@@ -120,16 +121,25 @@ const saveFCMToken = async (tenantId, fcmToken, deviceType = 'android', opts = {
             SET is_active = 1, device_type = ?, last_seen_at = NOW(),
                 last_opened_at = CASE WHEN ? = 1 THEN NOW() ELSE last_opened_at END,
                 app_version = COALESCE(?, app_version),
+                install_id = COALESCE(?, install_id),
                 logged_out_at = NULL, uninstalled_at = NULL, updated_at = NOW()
           WHERE id = ?`,
-        [deviceType, opened ? 1 : 0, appVersion, existing[0].id]
+        [deviceType, opened ? 1 : 0, appVersion, installId, existing[0].id]
       );
     } else {
       await connection.execute(
         `INSERT INTO tenant_devices
-           (tenant_id, fcm_token, device_type, is_active, created_at, last_seen_at, last_opened_at, app_version)
-         VALUES (?, ?, ?, 1, NOW(), NOW(), NOW(), ?)`,
-        [tenantId, fcmToken, deviceType, appVersion]
+           (tenant_id, fcm_token, device_type, is_active, created_at, last_seen_at, last_opened_at, app_version, install_id)
+         VALUES (?, ?, ?, 1, NOW(), NOW(), NOW(), ?, ?)`,
+        [tenantId, fcmToken, deviceType, appVersion, installId]
+      );
+    }
+
+    // The push token changed on the same installed app: the old one is finished.
+    if (installId) {
+      await connection.execute(
+        `DELETE FROM tenant_devices WHERE tenant_id = ? AND install_id = ? AND fcm_token <> ?`,
+        [tenantId, installId, fcmToken]
       );
     }
 

@@ -13,6 +13,7 @@ const ALWAYS = [
     /^\/api\/public\/maintenance\/?$/,
     /^\/api\/public\/(app-config|app-theme-assets)(\/|$)/,   // theme must never break the app, even while blocked
     /^\/api\/webhooks\//,
+    /^\/api\/app\/session-ended\/?$/,   // only records a sign-out
     /^\/api\/payments\/(webhook|callback)/,
     /^\/api\/developer(\/|$)/,           // protected by its own developer-only guard
     /^\/api\/auth\/(login|verify-otp|resend-otp|forgot-password|verify-forgot-password-otp|resend-forgot-password-otp|reset-password|change-password)\/?$/

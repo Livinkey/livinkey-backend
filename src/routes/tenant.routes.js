@@ -77,7 +77,7 @@ router.post(
                 tenantId, 
                 fcm_token, 
                 device_type || 'android',
-                { appVersion: app_version, opened: event !== 'refresh' }
+                { appVersion: app_version, opened: event !== 'refresh', installId: require('../services/app.presence.service').clientInfo(req).installId }
             );
             
             return res.status(200).json({
@@ -102,14 +102,12 @@ router.delete(
     async (req, res) => {
         try {
             const tenantId = req.tenant.id;
-            const { fcm_token } = req.body;
+            const { fcm_token } = req.body || {};
             
-            if (fcm_token) {
-                await firebase.removeFCMToken(tenantId, fcm_token);
-            } else {
-                await firebase.removeAllFCMTokens(tenantId);
-            }
-            
+            // Only this phone signs out: a phone without a push token must never sign out the others.
+            // (The auth middleware also records the sign-out against this install.)
+            if (fcm_token) await firebase.removeFCMToken(tenantId, fcm_token);
+
             return res.status(200).json({
                 success: true,
                 message: 'FCM token removed successfully'
