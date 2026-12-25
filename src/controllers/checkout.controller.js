@@ -13,7 +13,7 @@
  *   GET    /:id         one record
  *   POST   /:id/approve { leaving_date?, note? }
  *   POST   /:id/reject  { reason }            (reason required)
- *   POST   /:id/refund  { deduction_amount?, deduction_note? }   (security deposit returned in cash)
+ *   POST   /:id/refund  { deduction_amount?, deduction_note? }   (security deposit returned, any payment method)
  */
 const service = require("../services/checkout.service");
 
@@ -66,7 +66,7 @@ exports.tenantComplete = async (req, res) => {
         return res.json({
             success: true,
             message: fee > 0
-                ? `You have checked out successfully. Your security deposit of ₹${fee.toLocaleString("en-IN")} will be handed back to you in cash by the property team. Thank you for staying with us!`
+                ? `You have checked out successfully. Your security deposit of ₹${fee.toLocaleString("en-IN")} will be returned to you by the property team, by cash, UPI, bank transfer or another method. Thank you for staying with us!`
                 : "You have checked out successfully. Thank you for staying with us!",
             data: { security_fee: fee }
         });

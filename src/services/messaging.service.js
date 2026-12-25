@@ -44,6 +44,13 @@ const crypto = require("crypto");
 const db = require("../config/db");
 const linksService = require("./links.service");
 const routing = require("./whatsapp.routing");
+const { withNoReply, withNoReplyTemplate } = require("../utils/wa.notice");
+
+// Staff messages (admin codes, forwarded maintenance jobs) do not carry the tenant notice.
+const noticeFor = (composed, type, userKind) => {
+    if (userKind === "admin" || type === "maintenance_forward" || !composed.whatsapp?.text) return composed;
+    return { ...composed, whatsapp: { ...composed.whatsapp, text: withNoReply(composed.whatsapp.text), template: withNoReplyTemplate(composed.whatsapp.template) } };
+};
 
 const ALL_CHANNELS = ["whatsapp", "sms", "email"];
 const DEDUP_WINDOW_MS = 8000;
@@ -450,7 +457,7 @@ const sendMessage = async ({
     const data = { ...(templateData || {}), title: title || subject || templateData?.title, body: body ?? templateData?.body ?? templateData?.message };
     const hdr = header && type !== "otp" ? await tenantHeaderOf(userId, kind) : null;
     const lnk = await buildLink(link, { userId, userType: kind });
-    const composed = decorate(compose(type, data, { name: rcpt.name }), { header: hdr, link: lnk, footer: footerFor(origin, adminName), expiresAt: type === "otp" ? null : expiresAt });
+    const composed = noticeFor(decorate(compose(type, data, { name: rcpt.name }), { header: hdr, link: lnk, footer: footerFor(origin, adminName), expiresAt: type === "otp" ? null : expiresAt }), type, kind);
 
     const autoKey = [userId || "", rcpt.numbers.map((n) => n.e164).join(","), rcpt.email || "", type, composed.whatsapp.text].join("|");
     const key = dedupKey ? `${dedupKey}|${userId || rcpt.e164 || rcpt.email || ""}` : autoKey;
@@ -541,7 +548,7 @@ const sendMessage = async ({
 const sendToNumber = async ({ phone, countryCode = null, name = null, type = "custom", data = {}, forwardId = null }) => {
     const e164 = normalizePhone(phone, countryCode);
     if (!e164) throw Object.assign(new Error("That phone number is not valid."), { status: 400 });
-    const composed = compose(type, data, { name: name || "there" });
+    const composed = noticeFor(compose(type, data, { name: name || "there" }), type);
     const waLink = `https://wa.me/${digitsOnly(e164)}?text=${encodeURIComponent(composed.whatsapp.text || "")}`;
 
     // double-click / retry guard: the same details to the same number within 15 s are sent once

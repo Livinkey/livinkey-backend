@@ -57,7 +57,7 @@ async function ensureCheckoutSchema() {
                 completed_at DATETIME NULL,
                 actual_leaving_date DATE NULL,
 
-                -- Security deposit (returned in cash by the property team)
+                -- Security deposit (returned by the property team, any payment method)
                 refund_status ENUM('not_due','pending','refunded') NOT NULL DEFAULT 'not_due',
                 deduction_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
                 deduction_note VARCHAR(255) NULL,

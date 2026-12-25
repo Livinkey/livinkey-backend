@@ -278,7 +278,7 @@ const send = async (req, res) => {
         if (e164) {
             try {
                 const { sendMedia } = require("../services/whatsapp.service");
-                await sendMedia(e164, { url, caption, kind: "File" });
+                await sendMedia(e164, { url, caption: require("../utils/wa.notice").withNoReply(caption), kind: "File" });
                 delivered = "whatsapp"; attempts.push({ channel: "whatsapp", ok: true });
             } catch (e1) {
                 attempts.push({ channel: "whatsapp", ok: false, error: e1.message });

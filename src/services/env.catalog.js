@@ -100,7 +100,7 @@ const CATALOG = [
     E("BIGTOS_HISTORY_TZ_OFFSET_MIN", G.wa, "History time-zone offset (min)", "Minutes ahead of UTC that Bigtos shows its History times in (India = 330). Fix if delivery matching fails.", { type: "number" }),
     E("DEFAULT_COUNTRY_CODE", G.wa, "Default country code", "Added to phone numbers typed without a country code, e.g. +91.", { example: "+91" }),
     E("WHATSAPP_AUTO_REPLY", G.wa, "Auto-reply to first message", "true = answer a tenant's first WhatsApp message automatically.", { type: "bool" }),
-    E("WHATSAPP_AUTO_REPLY_TEXT", G.wa, "Auto-reply text", "The text sent as the automatic reply."),
+    E("SUPPORT_WHATSAPP_NUMBER", G.wa, "Management WhatsApp number", "Shown in every \"do not reply to this number\" notice. Default +91 9878383497."),
 
     // ---------------- Message rules
     E("MESSAGING_CHANNELS", G.msg, "Channel order", "Order messages are tried in, e.g. whatsapp,sms,email.", { example: "whatsapp,sms,email" }),

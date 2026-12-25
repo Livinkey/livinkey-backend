@@ -4,7 +4,7 @@
  */
 const db = require("../config/db");
 
-const claim = async (userType, userId, kind, minHours) => {
+const claim = async (userType, userId, kind, minHours, { failClosed = false } = {}) => {
     try {
         const [upd] = await db.execute(
             `UPDATE notification_throttle SET last_sent_at = NOW()
@@ -18,9 +18,9 @@ const claim = async (userType, userId, kind, minHours) => {
         );
         return ins.affectedRows > 0;
     } catch (err) {
-        // Never block a notification because the throttle table is unavailable.
-        console.error("[throttle] claim failed, allowing send:", err.message);
-        return true;
+        // By default never block a notification because the throttle table is unavailable.
+        console.error(`[throttle] claim failed, ${failClosed ? "skipping" : "allowing"} send:`, err.message);
+        return !failClosed;
     }
 };
 

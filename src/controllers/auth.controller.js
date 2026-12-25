@@ -8,6 +8,9 @@ const Admin = require("../models/admin.model");
 const ApiResponse = require("../utils/ApiResponse");
 const { generateAndSendOTP, compareOTP } = require("../services/otp.service");
 const { generateToken } = require("../services/token.service");
+const { NAME: SESSION_COOKIE, setSessionCookie, clearSessionCookie } = require("../utils/session.cookie");
+const { verifyRequestToken, assertAccountActive } = require("../utils/auth.core");
+const { isAdminRole } = require("../utils/roles");
 
 exports.login = async (req, res) => {
     try {
@@ -138,6 +141,7 @@ exports.verifyOTP = async (req, res) => {
         });
 
         const token = generateToken(admin);
+        setSessionCookie(res, token);
 
         // FIX: The `admin` object here comes from Admin.findByEmail(), a
         // plain `SELECT * FROM admins` with no join to admin_permissions.
@@ -438,6 +442,10 @@ exports.validate = async (req, res) => {
             return res.status(401).json({ success: false, message: "Session is invalid or account is disabled." });
         }
 
+        // Sessions that began before this cookie existed get it on their next check.
+        const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+        if (bearer && !req.admin.must_change_password) setSessionCookie(res, bearer);
+
         return res.status(200).json({
             success: true,
             message: "Token is valid.",
@@ -447,4 +455,24 @@ exports.validate = async (req, res) => {
         console.error("Auth validate error:", error);
         return res.status(500).json({ success: false, message: "Internal server error." });
     }
+};
+
+exports.restore = async (req, res) => {
+    try {
+        const token = req.cookies?.[SESSION_COOKIE];
+        const decoded = verifyRequestToken({ headers: { authorization: token ? `Bearer ${token}` : "" }, method: "GET" });
+        if (!isAdminRole(decoded.role) || decoded.must_change_password) throw new Error("not restorable");
+        await assertAccountActive(decoded);
+        const admin = await Admin.getAdminById(decoded.id);
+        return res.json({ success: true, token, user: admin });
+    } catch (error) {
+        // A server/database problem keeps the cookie; anything else removes it.
+        if (error.status !== 503) clearSessionCookie(res);
+        return res.status(error.status === 503 ? 503 : 401).json({ success: false, message: "Please sign in." });
+    }
+};
+
+exports.logout = (req, res) => {
+    clearSessionCookie(res);
+    return res.json({ success: true, message: "Logged out." });
 };

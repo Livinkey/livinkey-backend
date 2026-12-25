@@ -9,6 +9,7 @@
 
 const Conversation = require("../models/conversation.model");
 const Message = require("../models/message.model");
+const { autoReplyText } = require("../utils/wa.notice");
 const messagingService = require("../services/messaging.service");
 const { findUserByE164 } = require("../services/contacts.service");
 const routing = require("../services/whatsapp.routing");
@@ -181,7 +182,8 @@ const processOne = async (inc, rawBody) => {
                 phone: conversation.phone,
                 name: conversation.name,
                 type: "text",
-                body: process.env.WHATSAPP_AUTO_REPLY_TEXT || "Thank you for your message. Our team will get back to you shortly.",
+                body: autoReplyText(),
+                dedupWindowSec: 600, // one notice per 10 minutes, even if they send several messages
                 skipEmail: true,
             });
         } catch (autoReplyErr) {

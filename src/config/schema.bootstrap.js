@@ -351,6 +351,15 @@ async function ensureSchema() {
 
         // ---- messaging: cross-instance duplicate guard + smart links (WhatsApp / e-mail -> app screen) ----
         await conn.query(`
+            CREATE TABLE IF NOT EXISTS notification_throttle (
+                user_type VARCHAR(20) NOT NULL,
+                user_id INT NOT NULL,
+                kind VARCHAR(60) NOT NULL,
+                last_sent_at DATETIME NOT NULL,
+                PRIMARY KEY (user_type, user_id, kind)
+            )
+        `).catch(e => console.error("notification_throttle:", e.message));
+        await conn.query(`
             CREATE TABLE IF NOT EXISTS message_dedup (
                 dedup_hash CHAR(64) NOT NULL PRIMARY KEY,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

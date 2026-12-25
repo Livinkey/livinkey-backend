@@ -13,7 +13,7 @@
  *   COMPLETED  ->  tenant becomes status 'checked_out', bed freed, signed out
  *        |
  *        v
- *   security deposit: refund_status pending -> refunded (cash, recorded by an admin)
+ *   security deposit: refund_status pending -> refunded (any method, recorded by an admin)
  *
  * Every date comparison happens in SQL (CURDATE / DATE_ADD) so the server, the database and the
  * tenant agree on what "today" and "one month" mean. Dates always leave SQL as 'YYYY-MM-DD'.
@@ -327,7 +327,7 @@ const completeByTenant = async (tenantId) => {
 
     await notifyAdmins("CHECKOUT_COMPLETED", {
         title: "Tenant checked out",
-        message: `${done.tenant_name} checked out of ${done.pg_name || "the PG"}${done.room_number ? `, room ${done.room_number}` : ""}.${money(done.security_fee) > 0 ? ` Security deposit of ${inr(done.security_fee)} is ready to be returned in cash.` : ""}`,
+        message: `${done.tenant_name} checked out of ${done.pg_name || "the PG"}${done.room_number ? `, room ${done.room_number}` : ""}.${money(done.security_fee) > 0 ? ` Security deposit of ${inr(done.security_fee)} is ready to be returned.` : ""}`,
         entity_id: done.id, link: "/checkouts"
     });
     return done;
@@ -375,7 +375,7 @@ const approve = async (id, admin, { leaving_date, note } = {}) => {
     const changed = row.approved_leaving_date !== row.requested_leaving_date;
     await notifyTenant(row.tenant_id, "CHECKOUT_APPROVED", {
         title: "Checkout approved",
-        message: `Your checkout is approved for ${row.approved_leaving_date}${changed ? ` (you asked for ${row.requested_leaving_date})` : ""}. Open Check out in the app on that day to complete it. Your security deposit of ${inr(row.security_fee)} is returned in cash.`,
+        message: `Your checkout is approved for ${row.approved_leaving_date}${changed ? ` (you asked for ${row.requested_leaving_date})` : ""}. Open Check out in the app on that day to complete it. Your security deposit of ${inr(row.security_fee)} will be returned by cash, UPI, bank transfer or another method.`,
         entity_id: row.id
     });
     return row;
@@ -417,7 +417,7 @@ const reject = async (id, admin, { reason } = {}) => {
     return row;
 };
 
-/** Records the cash return of the security deposit (after deductions, if any). */
+/** Records the return of the security deposit (after deductions, if any). */
 const recordRefund = async (id, admin, { deduction_amount, deduction_note } = {}) => {
     const actor = adminActor(admin);
     const deduction = money(deduction_amount);

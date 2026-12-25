@@ -24,4 +24,8 @@ router.post("/change-password", authMiddleware, authController.changePassword);
 
 router.get("/validate", authMiddleware, authController.validate);
 
+router.get("/restore", authController.restore);
+
+router.post("/logout", authController.logout);
+
 module.exports = router;

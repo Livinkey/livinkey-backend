@@ -827,6 +827,8 @@ const checkAndSendEFRROExpiryNotifications = async ({ dryRun = false } = {}) => 
     }
 };
 
+const { claim } = require("../utils/throttle");
+
 const checkAndSendDocumentReminders = async () => {
     try {
 
@@ -869,8 +871,10 @@ const checkAndSendDocumentReminders = async () => {
                 try {
                     await NotificationEventManager.onTenantDocumentReminder(tenant, docLabel);
                     notificationsSent++;
-                    // WhatsApp -> SMS -> e-mail, once a week (Monday) so tenants are not messaged every day
-                    if (new Date().getDay() === 1) {
+                    // The in-app and push reminder above stays daily. WhatsApp (-> SMS -> e-mail) goes at most
+                    // once in 7 days per tenant; 156 h leaves room for the daily job's timing. If the record
+                    // cannot be written, nothing is sent, so a tenant is never messaged every day.
+                    if (await claim("tenant", tenant.id, "doc_reminder_whatsapp", 156, { failClosed: true })) {
                         try {
                             await messagingService.sendMessage({
                                 userId: tenant.id, userType: "tenant", name: tenant.full_name,
