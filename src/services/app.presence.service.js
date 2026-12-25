@@ -77,9 +77,13 @@ const record = (req, userId) => {
  *   2. push registrations not covered by 1 (older builds),
  *   3. one "phone type unknown" row for people seen using the app with neither.
  * A phone counts as removed when its push token died and it has not been seen since.
+ *
+ * Text columns are converted to one collation: the tables were created at different times with different
+ * defaults, and MySQL refuses to UNION them otherwise ("Illegal mix of collations").
  */
+const text = (column) => `CONVERT(${column} USING utf8mb4) COLLATE utf8mb4_general_ci`;
 const APP_DEVICES = `(
-    SELECT i.tenant_id, i.platform AS device_type, i.app_version,
+    SELECT i.tenant_id, ${text("i.platform")} AS device_type, ${text("i.app_version")} AS app_version,
            IF(i.logged_out_at IS NULL, 1, 0) AS is_active, i.first_seen_at AS created_at,
            i.last_seen_at AS last_opened_at, i.last_seen_at, i.logged_out_at,
            IF(k.alive = 0 AND k.died_at >= i.last_seen_at, k.died_at, NULL) AS uninstalled_at
@@ -88,7 +92,7 @@ const APP_DEVICES = `(
                    FROM tenant_devices WHERE install_id IS NOT NULL GROUP BY tenant_id, install_id) k
         ON k.tenant_id = i.tenant_id AND k.install_id = i.install_id
     UNION ALL
-    SELECT d.tenant_id, d.device_type, d.app_version, d.is_active, d.created_at, d.last_opened_at, d.last_seen_at,
+    SELECT d.tenant_id, ${text("d.device_type")}, ${text("d.app_version")}, d.is_active, d.created_at, d.last_opened_at, d.last_seen_at,
            d.logged_out_at, d.uninstalled_at
       FROM tenant_devices d
      WHERE NOT EXISTS (SELECT 1 FROM tenant_app_installs x WHERE x.tenant_id = d.tenant_id AND x.install_id = d.install_id)

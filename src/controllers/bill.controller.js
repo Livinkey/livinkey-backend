@@ -336,7 +336,9 @@ const sendCustomMessage = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: "Custom message sent successfully",
+            message: bill.delivered
+                ? "Custom message sent successfully"
+                : "Message saved on the bill, but not delivered: every channel failed, or the same message was just sent.",
             data: bill
         });
 

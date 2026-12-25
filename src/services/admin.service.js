@@ -47,21 +47,7 @@ const updatePermissions = async (adminId, permissions) => {
     try {
         await connection.beginTransaction();
 
-        const validModules = [
-            "tenants",
-            "guests",
-            "bills",
-            "pgs",
-            "maintenance",
-            "documents",
-            "feedbacks",
-            "activity_logs",
-            "conversations",
-            "receipts",
-            "stories",
-            "archive",
-            "checkouts"
-        ];
+        const validModules = require("../config/permission.modules");
 
         for (const moduleName of Object.keys(permissions)) {
             if (!validModules.includes(moduleName)) {

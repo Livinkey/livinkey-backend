@@ -160,24 +160,7 @@ const findByPhone = async (phone) => {
 
 const createDefaultPermissions = async (connection, adminId) => {
     if (!adminId) return;
-    const modules = [
-        "tenants",
-        "guests",
-        "bills",
-        "pgs",
-        "maintenance",
-        "documents",
-        "feedbacks",
-        "activity_logs",
-        "conversations",
-        "ads",
-        "about_livinkey",
-        "expenses",
-        "receipts",
-        "stories",
-        "archive",
-        "checkouts"
-    ];
+    const modules = require("../config/permission.modules");
 
     const values = modules.map(module => [
         adminId,

@@ -77,6 +77,14 @@ async function ensureCheckoutSchema() {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         `);
 
+        // Departures whose record an admin permanently deleted (so the back-fill below leaves them deleted).
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS checkout_deleted (
+                tenant_id INT NOT NULL PRIMARY KEY,
+                deleted_at DATETIME NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `);
+
         // Admin permission row: off by default for every non-super admin.
         await conn.query(`
             INSERT INTO admin_permissions (admin_id, module_name, can_view, can_add, can_edit, can_delete, can_message, can_export)
@@ -115,6 +123,8 @@ async function ensureCheckoutSchema() {
             LEFT JOIN rooms r ON r.id = td.room_id
             WHERE t.status = 'checked_out' AND t.role = 'tenant'
               AND NOT EXISTS (SELECT 1 FROM checkout_requests c WHERE c.tenant_id = t.id)
+              AND NOT EXISTS (SELECT 1 FROM checkout_deleted x WHERE x.tenant_id = t.id
+                              AND x.deleted_at >= COALESCE(t.archived_at, t.checkout_date, '1970-01-02'))
         `).catch(e => console.error("checkout back-fill:", e.message));
     } finally {
         conn.release();
