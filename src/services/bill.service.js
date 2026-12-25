@@ -704,11 +704,11 @@ const sendCustomMessageToTenant = async (billId, messageData, files = {}) => {
 
         await connection.commit();
 
+        let delivered = false;
         try {
-            const updatedBill = await BillModel.getBillById(billId);
             const adminName = messageData.admin_name || 'Livinkey Admin';
             // WhatsApp first (with a pay link); the rich e-mail with QR codes only as the fallback.
-            await tryWhatsApp(
+            delivered = await tryWhatsApp(
                 { id: bill.tenant_id, phone: bill.tenant_phone, email: bill.tenant_email, full_name: bill.tenant_name, role: "tenant" },
                 "custom",
                 { title: messageData.subject || "Message", message: messageData.message },
@@ -729,7 +729,7 @@ const sendCustomMessageToTenant = async (billId, messageData, files = {}) => {
         await cleanupTempFiles(tempFiles);
 
         const updatedBill = await BillModel.getBillById(billId);
-        return updatedBill;
+        return { ...updatedBill, delivered };
 
     } catch (error) {
         await connection.rollback();

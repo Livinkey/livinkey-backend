@@ -106,6 +106,17 @@ exports.getOne = async (req, res) => {
     } catch (e) { return fail(res, e, "Could not load this checkout."); }
 };
 
+exports.remove = async (req, res) => {
+    try {
+        if (req.body?.confirm !== "DELETE") {
+            return res.status(400).json({ success: false, message: "Please confirm the permanent delete." });
+        }
+        const data = await service.deleteRecords(req.body);
+        const kept = data.skipped ? ` ${data.skipped} open or unreturned-deposit record(s) were kept.` : "";
+        return res.json({ success: true, message: `${data.deleted} checkout record(s) permanently deleted.${kept}`, data });
+    } catch (e) { return fail(res, e, "Could not delete these records."); }
+};
+
 exports.approve = async (req, res) => {
     try {
         const row = await service.approve(req.params.id, req.admin, {

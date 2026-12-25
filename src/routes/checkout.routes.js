@@ -19,6 +19,7 @@ router.get("/stats", canView, checkoutController.stats);
 router.get("/", canView, checkoutController.list);
 router.get("/:id", canView, checkoutController.getOne);
 
+router.post("/delete", permissionMiddleware("checkouts", "delete"), checkoutController.remove);
 router.post("/:id/approve", canDecide, checkoutController.approve);
 router.post("/:id/reject", canDecide, checkoutController.reject);
 router.post("/:id/refund", canDecide, checkoutController.refund);

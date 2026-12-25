@@ -533,6 +533,50 @@ const buildFilters = (f = {}) => {
     return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", params };
 };
 
+/** Records that still matter: a live request, or a deposit that has not been handed back. */
+const PROTECTED_SQL = `(c.status IN ('pending','approved')
+    OR (c.status = 'completed' AND c.refund_status = 'pending' AND c.security_fee > 0))`;
+
+/**
+ * Permanently deletes checkout records: the ticked ones (ids) or everything matching the filters (all).
+ * Only the checkout ledger is touched, never the tenant, their bills or documents.
+ */
+const deleteRecords = async ({ ids, all, filters, include_protected } = {}) => {
+    let sql, params;
+    if (all === true) {
+        ({ sql, params } = buildFilters(filters || {}));
+    } else {
+        params = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+        if (!params.length) throw new CheckoutError(400, "Select at least one checkout record to delete.");
+        sql = `WHERE c.id IN (${params.map(() => "?").join(",")})`;
+    }
+
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute(
+            `SELECT c.id, ${PROTECTED_SQL} AS is_protected FROM checkout_requests c ${sql} FOR UPDATE`, params);
+        const targets = rows.filter(r => include_protected === true || !Number(r.is_protected)).map(r => r.id);
+        for (let i = 0; i < targets.length; i += 500) {
+            const chunk = targets.slice(i, i + 500);
+            const marks = chunk.map(() => "?").join(",");
+            // Remember deleted departures, or the start-up back-fill would create them again.
+            await conn.execute(
+                `INSERT INTO checkout_deleted (tenant_id, deleted_at)
+                 SELECT DISTINCT tenant_id, NOW() FROM checkout_requests WHERE id IN (${marks}) AND status = 'completed'
+                 ON DUPLICATE KEY UPDATE deleted_at = NOW()`, chunk);
+            await conn.execute(`DELETE FROM checkout_requests WHERE id IN (${marks})`, chunk);
+        }
+        await conn.commit();
+        return { deleted: targets.length, skipped: rows.length - targets.length };
+    } catch (e) {
+        await conn.rollback();
+        throw e;
+    } finally {
+        conn.release();
+    }
+};
+
 const list = async (filters = {}) => {
     const { sql, params } = buildFilters(filters);
     const [rows] = await db.execute(
@@ -602,5 +646,5 @@ module.exports = {
     CheckoutError, NOTICE_MONTHS,
     getTenantStatus, requestCheckout, cancelRequest, completeByTenant, outstandingDues,
     approve, reject, recordRefund, adminOverrideCheckout,
-    list, getById, stats
+    list, getById, stats, deleteRecords
 };
