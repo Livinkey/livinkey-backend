@@ -299,6 +299,20 @@ const getBills = async (filters = {}) => {
                     )
                   )
             ), 0) AS tenant_outstanding_amount,
+            COALESCE((
+                /* Fine still unpaid: payments count against charges first. */
+                SELECT SUM(LEAST(COALESCE(ob.fine_amount, 0), GREATEST(ob.total_amount + ob.fine_amount - ob.paid_amount, 0)))
+                FROM bills ob
+                WHERE ob.deleted_at IS NULL
+                  AND ob.status <> 'paid'
+                  AND (
+                    ob.tenant_id=t.id OR EXISTS (
+                      SELECT 1 FROM bill_group_members obgm
+                      INNER JOIN bill_groups obg ON obg.id=obgm.bill_group_id
+                      WHERE obg.bill_id=ob.id AND obgm.tenant_id=t.id
+                    )
+                  )
+            ), 0) AS tenant_outstanding_fine,
         CASE WHEN b.bill_group_id IS NULL THEN 0 ELSE 1 END AS is_group_bill,
         (SELECT COUNT(*) FROM bill_group_members bgm INNER JOIN bill_groups bg ON bg.id=bgm.bill_group_id WHERE bg.bill_id=b.id) AS group_member_count
         FROM bills b
