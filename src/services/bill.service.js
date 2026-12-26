@@ -5,6 +5,7 @@ const TenantModel = require("../models/tenant.model");
 const { uploadFile, deleteFile } = require("./upload.service");
 const paymentService = require("./payment.service");
 const messagingService = require("./messaging.service");
+const tenantNotificationService = require("./tenant.notification.service");
 
 /**
  * Deliver a message to a tenant: WhatsApp first, then SMS (if configured), and the dedicated
@@ -704,32 +705,63 @@ const sendCustomMessageToTenant = async (billId, messageData, files = {}) => {
 
         await connection.commit();
 
-        let delivered = false;
-        try {
-            const adminName = messageData.admin_name || 'Livinkey Admin';
-            // WhatsApp first (with a pay link); the rich e-mail with QR codes only as the fallback.
-            delivered = await tryWhatsApp(
-                { id: bill.tenant_id, phone: bill.tenant_phone, email: bill.tenant_email, full_name: bill.tenant_name, role: "tenant" },
-                "custom",
-                { title: messageData.subject || "Message", message: messageData.message },
-                {
-                    origin: "admin", adminName,
-                    expiresAt: qrExpiresAt || null,
-                    link: { target: "payments", params: { title: messageData.subject || "Your bill", subtitle: "Open your bill and pay securely" } },
-                    richEmail: () => sendCustomBillMessageEmail(
-                        bill.tenant_email, bill.tenant_name, adminName, messageData.subject, messageData.message,
-                        qrCodeUrl, adminQrUrl, totalDue, bill.pg_name, bill.room_number, qrExpiresAt
-                    ),
-                }
+        // Deliver to everyone the bill belongs to (every roommate of a shared room bill), on the chosen channel(s).
+        const channel = messageData.channel || "external";
+        const adminName = messageData.admin_name || 'Livinkey Admin';
+        const title = messageData.subject || "Message";
+        let recipients = [{ id: bill.tenant_id, full_name: bill.tenant_name, phone: bill.tenant_phone, email: bill.tenant_email }];
+        if (bill.bill_group_id) {
+            const [members] = await db.execute(
+                `SELECT t.id, t.full_name, t.phone, t.email FROM bill_group_members bgm
+                 INNER JOIN bill_groups bg ON bg.id = bgm.bill_group_id
+                 INNER JOIN tenants t ON t.id = bgm.tenant_id
+                 WHERE bg.bill_id = ? AND t.is_active = 1`,
+                [billId]
             );
-        } catch (emailError) {
-            console.error("Failed to send custom message email:", emailError);
+            if (members.length) recipients = members;
         }
+
+        const report = [];
+        for (const person of recipients) {
+            const entry = { tenant_id: person.id, name: person.full_name, app: null, external: null, error: null, duplicate: false };
+
+            if (channel !== "external") {
+                const notificationId = await tenantNotificationService.sendTenantNotification(person.id, "ADMIN_MESSAGE", {
+                    title, message: messageData.message, actor_name: adminName,
+                    entity_id: bill.id, entity_type: "bill", link: "/tenant-payments/bill"
+                });
+                entry.app = !!notificationId;
+            }
+
+            if (channel !== "app") {
+                try {
+                    const sent = await messagingService.sendMessage({
+                        userId: person.id, userType: "tenant", phone: person.phone, email: person.email, name: person.full_name,
+                        type: "custom", title, body: messageData.message,
+                        origin: "admin", adminName, expiresAt: qrExpiresAt || null,
+                        link: { target: "payments", params: { title: messageData.subject || "Your bill", subtitle: "Open your bill and pay securely" } },
+                        richEmail: person.email ? () => sendCustomBillMessageEmail(
+                            person.email, person.full_name, adminName, messageData.subject, messageData.message,
+                            qrCodeUrl, adminQrUrl, totalDue, bill.pg_name, bill.room_number, qrExpiresAt
+                        ) : null,
+                    });
+                    entry.duplicate = !!sent.skippedDuplicate;
+                    entry.external = sent.skippedDuplicate ? null : sent.channel;
+                } catch (sendError) {
+                    console.error(`Custom message to tenant ${person.id} failed:`, sendError.message);
+                    entry.error = sendError.message;
+                }
+            }
+            report.push(entry);
+        }
+
+        const reached = (r) => (channel === "app" ? r.app : channel === "external" ? !!r.external : r.app && !!r.external);
+        const delivered = report.every(reached);
 
         await cleanupTempFiles(tempFiles);
 
         const updatedBill = await BillModel.getBillById(billId);
-        return { ...updatedBill, delivered };
+        return { ...updatedBill, delivered, delivery: { channel, recipients: report } };
 
     } catch (error) {
         await connection.rollback();

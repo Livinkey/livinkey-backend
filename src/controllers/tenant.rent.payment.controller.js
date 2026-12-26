@@ -51,7 +51,7 @@ const record = async (req, res) => {
         const result = await RentPayments.recordPayment({ tenantId, adminId: req.admin.id, input: req.body || {} });
         if (!result.duplicate) {
             audit(req, "tenant_payment_recorded", tenantId, result.bill_id, {
-                payment_id: result.payment_id, amount: result.input.amount, paid_from: result.input.paid_from,
+                payment_id: result.payment_id, scope: result.input.scope, amount: result.input.amount, paid_from: result.input.paid_from,
                 paid_till: result.input.paid_till, overlap_confirmed: result.input.allow_overlap
             });
         }
@@ -59,7 +59,10 @@ const record = async (req, res) => {
         return res.status(result.duplicate ? 200 : 201).json({
             success: true,
             duplicate: !!result.duplicate,
-            message: result.duplicate ? "This payment was already recorded." : "Rent payment recorded.",
+            message: result.duplicate ? "This payment was already recorded."
+                : result.input.scope === "room" ? `Shared room payment recorded for ${result.recipients.length} tenants.`
+                : result.input.scope === "split" ? `Recorded ${result.recipients.length} separate rent payments.`
+                : "Rent payment recorded.",
             data
         });
     } catch (e) { return fail(res, e, "Record rent payment error:"); }

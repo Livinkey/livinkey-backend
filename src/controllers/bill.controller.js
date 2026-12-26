@@ -310,6 +310,13 @@ const sendCustomMessage = async (req, res) => {
     try {
         const { id } = req.params;
         const { subject, message } = req.body;
+        // "app" = in-app notification, "external" = WhatsApp with e-mail fallback, "both".
+        // Older clients send nothing and keep the previous behaviour ("external").
+        const channel = String(req.body.channel || "external").toLowerCase();
+
+        if (!["app", "external", "both"].includes(channel)) {
+            return res.status(400).json({ success: false, message: "Choose where to send the message: app, external or both." });
+        }
 
         if (!subject || !message) {
             return res.status(400).json({
@@ -321,7 +328,8 @@ const sendCustomMessage = async (req, res) => {
         const messageData = {
             admin_name: req.admin.name || 'Livinkey Admin',
             subject,
-            message
+            message,
+            channel
         };
 
         const files = {
@@ -334,11 +342,25 @@ const sendCustomMessage = async (req, res) => {
             files
         );
 
+        const list = bill.delivery.recipients;
+        const names = { whatsapp: "WhatsApp", email: "email", sms: "SMS" };
+        const parts = [];
+        if (channel !== "external") parts.push(`In-app: ${list.filter((r) => r.app).length}/${list.length}`);
+        if (channel !== "app") {
+            const via = Object.entries(names)
+                .map(([key, label]) => [label, list.filter((r) => r.external === key).length])
+                .filter(([, n]) => n).map(([label, n]) => `${label} ${n}`);
+            const missed = list.filter((r) => !r.external);
+            if (missed.length) {
+                const why = missed.every((r) => r.duplicate) ? "same message was just sent" : "not delivered";
+                via.push(`${why}: ${missed.map((r) => r.name).join(", ")}`);
+            }
+            parts.push(via.join(", "));
+        }
+
         return res.status(200).json({
             success: true,
-            message: bill.delivered
-                ? "Custom message sent successfully"
-                : "Message saved on the bill, but not delivered: every channel failed, or the same message was just sent.",
+            message: `${bill.delivered ? "Message sent" : "Message saved on the bill, with delivery problems"}. ${parts.join(" · ")}`,
             data: bill
         });
 

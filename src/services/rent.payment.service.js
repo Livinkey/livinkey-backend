@@ -21,6 +21,12 @@
  *  4. tenant_details.paid_from / paid_till (what the mobile app reads) is always derived from
  *     the payment ledger, never typed in by hand.
  *
+ * SHARED ROOMS (same rules as Bills)
+ *   scope "self"  -> only this tenant
+ *   scope "split" -> one separate payment per selected roommate (own amount each), all or nothing
+ *   scope "room"  -> ONE shared payment for the room (rent counted once); a bill group links every
+ *                    roommate, so all their paid periods, history, corrections and voids move together
+ *
  * Payments verified by the tenant's OTP, payment proofs and gateway payments are NOT handled
  * here and remain exactly as they were (they use the Bills module).
  */
@@ -260,6 +266,7 @@ const normalizeRecordInput = (raw = {}, { today = todayStr() } = {}) => {
         notes_provided: raw.notes !== undefined,
         request_id: cleanRequestId(raw.request_id),
         allow_overlap: truthy(raw.allow_overlap),
+        scope: ["split", "room"].includes(String(raw.scope || "").toLowerCase()) ? String(raw.scope).toLowerCase() : "self",
         notify_tenant: raw.notify_tenant === undefined ? true : truthy(raw.notify_tenant)
     };
 };
@@ -323,7 +330,17 @@ const findOverlaps = async (conn, tenantId, from, till, excludeLedgerId = null) 
 const assertNoOverlap = async (conn, tenantId, from, till, allowOverlap, excludeLedgerId = null) => {
     if (allowOverlap) return;
     const conflicts = await findOverlaps(conn, tenantId, from, till, excludeLedgerId);
-    if (!conflicts.length) return;
+    if (!conflicts.length) {
+        // An unpaid rent bill for the same days would stay open (and collect fines) next to this payment.
+        const open = excludeLedgerId ? [] : (await findOpenBills(conn, tenantId)).filter((b) => b.period_from && b.period_from <= till && b.period_till >= from);
+        if (!open.length) return;
+        const b = open[0];
+        throw new RentPaymentError(
+            `There is an unpaid ${b.shared ? "shared room " : ""}bill with ${inr(b.due)} due for ${prettyDay(b.period_from)} to ${prettyDay(b.period_till)}. ` +
+            `To settle that bill, collect it from the Bills module. Recording here creates a separate payment and leaves the bill unpaid.`,
+            { status: 409, code: "PERIOD_OVERLAP", details: { open_bills: open } }
+        );
+    }
     const first = conflicts[0];
     throw new RentPaymentError(
         `This period overlaps an existing payment of ${inr(first.amount)} for ${prettyDay(first.paid_from)} to ${prettyDay(first.paid_till)}` +
@@ -331,6 +348,46 @@ const assertNoOverlap = async (conn, tenantId, from, till, allowOverlap, exclude
         `If that bill is only partly paid, settle it from Bills instead. Otherwise confirm to record it anyway.`,
         { status: 409, code: "PERIOD_OVERLAP", details: { conflicts } }
     );
+};
+
+/** Unpaid bills with rent on them (own + shared). */
+const findOpenBills = async (conn, tenantId) => {
+    const [rows] = await conn.execute(
+        `SELECT b.id AS bill_id, DATE_FORMAT(b.period_from, '%Y-%m-%d') AS period_from, DATE_FORMAT(b.period_till, '%Y-%m-%d') AS period_till,
+                (b.total_amount + COALESCE(b.fine_amount, 0) - COALESCE(b.paid_amount, 0)) AS due,
+                (b.bill_group_id IS NOT NULL) AS shared
+         FROM bills b
+         WHERE b.deleted_at IS NULL AND b.status <> 'paid' AND b.rent_amount > 0 AND ${OWN_OR_GROUP}
+         ORDER BY b.period_from`,
+        [tenantId, tenantId]
+    );
+    return rows.map((r) => ({ ...r, due: Number(r.due), shared: !!Number(r.shared) })).filter((r) => r.due > 0);
+};
+
+/** Active tenants in the same room as this tenant (this tenant included). */
+const roomOccupants = async (conn, tenantId) => {
+    const [rows] = await conn.execute(
+        `SELECT t.id, t.full_name, td.rent, r.room_number,
+                DATE_FORMAT(td.paid_from, '%Y-%m-%d') AS paid_from, DATE_FORMAT(td.paid_till, '%Y-%m-%d') AS paid_till
+         FROM tenant_details me
+         INNER JOIN tenant_details td ON td.room_id = me.room_id AND td.pg_id = me.pg_id
+         INNER JOIN tenants t ON t.id = td.tenant_id
+         LEFT JOIN rooms r ON r.id = td.room_id
+         WHERE me.tenant_id = ? AND t.role = 'tenant' AND t.is_active = 1 AND COALESCE(t.status, 'active') = 'active'
+         ORDER BY t.full_name`,
+        [tenantId]
+    );
+    return rows.map((r) => ({ ...r, rent: Number(r.rent || 0) }));
+};
+
+/** Everyone a bill belongs to: the members of its bill group, or just the bill's own tenant. */
+const billMemberIds = async (conn, billId, fallbackTenantId) => {
+    const [rows] = await conn.execute(
+        `SELECT bgm.tenant_id FROM bill_group_members bgm INNER JOIN bill_groups bg ON bg.id = bgm.bill_group_id WHERE bg.bill_id = ?`,
+        [billId]
+    );
+    const ids = rows.length ? rows.map((r) => Number(r.tenant_id)) : [Number(fallbackTenantId)];
+    return ids.sort((a, b) => a - b);
 };
 
 /** The payment that decides the paid window: furthest paid_till (latest payment wins a tie). */
@@ -427,7 +484,7 @@ const serializeRow = (r, tenantId) => {
         Number(r.electricity_amount || 0) === 0 && Number(r.maintenance_amount || 0) === 0 &&
         Number(r.other_charges || 0) === 0 && Number(r.fine_amount || 0) === 0;
     const manageable = !!(isAdminRecorded && !cancelled && r.cash_id && r.ledger_id && pureRentBill &&
-        Number(r.bill_tenant_id) === Number(tenantId) && Number(r.bill_ledger_count) === 1 && Number(r.bill_proof_count || 0) === 0);
+        (Number(r.bill_tenant_id) === Number(tenantId) || !!r.group_names) && Number(r.bill_ledger_count) === 1 && Number(r.bill_proof_count || 0) === 0);
 
     let kind = "online";
     let label = "Online / proof";
@@ -463,7 +520,10 @@ const serializeRow = (r, tenantId) => {
         voided_at: r.cancelled_at || null,
         void_reason: r.cancel_reason || null,
         bill_status: r.bill_status || null,
-        can_manage: manageable
+        can_manage: manageable,
+        shared: !!r.group_names,
+        shared_with: r.group_names || null,
+        paid_by: r.group_names ? r.payer_name || null : null
     };
 };
 
@@ -490,7 +550,11 @@ const listTenantPayments = async (tenantId) => {
                 cp.id AS cash_id, cp.otp AS cash_otp, cp.status AS cash_status, cp.source AS cash_source, cp.notes,
                 cp.cancelled_at, cp.cancel_reason, a.name AS recorded_by_name,
                 (SELECT COUNT(*) FROM bill_payments x WHERE x.bill_id = bp.bill_id) AS bill_ledger_count,
-                (SELECT COUNT(*) FROM payment_proofs pp WHERE pp.bill_id = bp.bill_id) AS bill_proof_count
+                (SELECT COUNT(*) FROM payment_proofs pp WHERE pp.bill_id = bp.bill_id) AS bill_proof_count,
+                (SELECT GROUP_CONCAT(gt.full_name ORDER BY gt.full_name SEPARATOR ', ') FROM bill_group_members gm
+                   INNER JOIN bill_groups g ON g.id = gm.bill_group_id INNER JOIN tenants gt ON gt.id = gm.tenant_id
+                  WHERE g.bill_id = b.id) AS group_names,
+                (SELECT pt.full_name FROM tenants pt WHERE pt.id = b.tenant_id) AS payer_name
          FROM bill_payments bp
          INNER JOIN bills b ON b.id = bp.bill_id AND b.deleted_at IS NULL
          LEFT JOIN cash_payments cp ON cp.bill_id = bp.bill_id AND bp.transaction_id = CONCAT('CASH-', cp.id)
@@ -508,11 +572,16 @@ const listTenantPayments = async (tenantId) => {
                 NULL AS bill_status, cp.tenant_id AS bill_tenant_id,
                 0 AS electricity_amount, 0 AS maintenance_amount, 0 AS other_charges, 0 AS fine_amount,
                 cp.id AS cash_id, cp.otp AS cash_otp, cp.status AS cash_status, cp.source AS cash_source, cp.notes,
-                cp.cancelled_at, cp.cancel_reason, a.name AS recorded_by_name, 0 AS bill_ledger_count, 0 AS bill_proof_count
-         FROM cash_payments cp LEFT JOIN admins a ON a.id = cp.verified_by
-         WHERE cp.tenant_id = ? AND cp.status = 'cancelled'
+                cp.cancelled_at, cp.cancel_reason, a.name AS recorded_by_name, 0 AS bill_ledger_count, 0 AS bill_proof_count,
+                (SELECT GROUP_CONCAT(gt.full_name ORDER BY gt.full_name SEPARATOR ', ') FROM bill_group_members gm
+                   INNER JOIN bill_groups g ON g.id = gm.bill_group_id INNER JOIN tenants gt ON gt.id = gm.tenant_id
+                  WHERE g.bill_id = b.id) AS group_names,
+                (SELECT pt.full_name FROM tenants pt WHERE pt.id = b.tenant_id) AS payer_name
+         FROM cash_payments cp INNER JOIN bills b ON b.id = cp.bill_id LEFT JOIN admins a ON a.id = cp.verified_by
+         WHERE (cp.tenant_id = ? OR EXISTS (SELECT 1 FROM bill_group_members vm INNER JOIN bill_groups vg ON vg.id = vm.bill_group_id
+                 WHERE vg.bill_id = cp.bill_id AND vm.tenant_id = ?)) AND cp.status = 'cancelled'
          ORDER BY cp.cancelled_at DESC, cp.id DESC LIMIT 50`,
-        [tenantId]
+        [tenantId, tenantId]
     );
 
     // Verified cash rows that never got a ledger mirror (very old production data).
@@ -522,7 +591,11 @@ const listTenantPayments = async (tenantId) => {
                 b.status AS bill_status, b.tenant_id AS bill_tenant_id,
                 b.electricity_amount, b.maintenance_amount, b.other_charges, b.fine_amount,
                 cp.id AS cash_id, cp.otp AS cash_otp, cp.status AS cash_status, cp.source AS cash_source, cp.notes,
-                cp.cancelled_at, cp.cancel_reason, a.name AS recorded_by_name, 0 AS bill_ledger_count, 0 AS bill_proof_count
+                cp.cancelled_at, cp.cancel_reason, a.name AS recorded_by_name, 0 AS bill_ledger_count, 0 AS bill_proof_count,
+                (SELECT GROUP_CONCAT(gt.full_name ORDER BY gt.full_name SEPARATOR ', ') FROM bill_group_members gm
+                   INNER JOIN bill_groups g ON g.id = gm.bill_group_id INNER JOIN tenants gt ON gt.id = gm.tenant_id
+                  WHERE g.bill_id = b.id) AS group_names,
+                (SELECT pt.full_name FROM tenants pt WHERE pt.id = b.tenant_id) AS payer_name
          FROM cash_payments cp INNER JOIN bills b ON b.id = cp.bill_id AND b.deleted_at IS NULL
          LEFT JOIN admins a ON a.id = cp.verified_by
          WHERE cp.tenant_id = ? AND cp.status = 'verified'
@@ -560,7 +633,17 @@ const listTenantPayments = async (tenantId) => {
         coverage = d >= 0 ? { state: "covered", days: d } : { state: "expired", days: -d };
     }
 
+    const occupants = await roomOccupants(db, tenantId);
+    const latestTill = occupants.map((o) => o.paid_till).filter(Boolean).sort().pop() || null;
+    const roomRent = Math.max(0, ...occupants.map((o) => o.rent));
+
     return {
+        room: occupants.length > 1 ? {
+            room_number: occupants[0].room_number,
+            occupants,
+            suggested: suggestNextPeriod({ paid_till: latestTill, arrival_date: tenant.arrival_date, rent: roomRent })
+        } : null,
+        open_bills: await findOpenBills(db, tenantId),
         tenant: {
             id: tenant.id, full_name: tenant.full_name, rent: Number(tenant.rent || 0), rent_due_day: tenant.rent_due_day,
             arrival_date: tenant.arrival_date, paid_from: tenant.paid_from, paid_till: tenant.paid_till,
@@ -681,11 +764,132 @@ const notifyRecorded = async (tenantId, tenantName, billId) => {
     }
 };
 
+/** Lock several tenant rows in a fixed order (no deadlocks between two admins). */
+const lockTenants = async (conn, ids) => {
+    const out = [];
+    for (const id of [...ids].sort((a, b) => a - b)) out.push(await loadTenantLocked(conn, id));
+    return out;
+};
+
+const assertNoOverlapForAll = async (conn, tenants, input, excludeLedgerId = null) => {
+    for (const t of tenants) {
+        try {
+            await assertNoOverlap(conn, t.id, input.paid_from, input.paid_till, input.allow_overlap, excludeLedgerId);
+        } catch (e) {
+            if (e.code === "PERIOD_OVERLAP" && tenants.length > 1) e.message = `${t.full_name}: ${e.message}`;
+            throw e;
+        }
+    }
+};
+
+/** Which roommates a "split" / "room" payment is for, validated against the live room assignment. */
+const resolveShares = async (conn, tenantId, raw, input) => {
+    const occupants = await roomOccupants(conn, tenantId);
+    if (occupants.length < 2) {
+        throw new RentPaymentError("This tenant does not share the room with another active tenant. Please reload the page.", { status: 409, code: "NOT_SHARED_ROOM" });
+    }
+    if (input.scope === "room") return occupants.map((o) => ({ tenantId: Number(o.id) }));
+
+    const allowed = new Set(occupants.map((o) => Number(o.id)));
+    const shares = (Array.isArray(raw.shares) ? raw.shares : []).map((s) => ({ tenantId: Number(s.tenant_id), amount: money(s.amount) }));
+    if (!shares.length) throw new RentPaymentError("Select at least one roommate and enter the amount each one paid.", { code: "VALIDATION" });
+    if (new Set(shares.map((s) => s.tenantId)).size !== shares.length || shares.some((s) => !allowed.has(s.tenantId))) {
+        throw new RentPaymentError("The list of roommates has changed. Please reload the page and try again.", { status: 409, code: "ROOM_CHANGED" });
+    }
+    if (shares.some((s) => !(s.amount > 0) || s.amount > MAX_AMOUNT)) throw new RentPaymentError("Enter a valid amount for every selected roommate.", { code: "VALIDATION" });
+    return shares.sort((a, b) => a.tenantId - b.tenantId);
+};
+
+/** One shared payment for the whole room. */
+const recordRoom = async (conn, tenantId, input, shares, adminId) => {
+    if (input.request_id) {
+        const [dup] = await conn.execute(`SELECT id, bill_id FROM cash_payments WHERE request_id = ? AND tenant_id = ? LIMIT 1`, [input.request_id, tenantId]);
+        if (dup.length) return { duplicate: true, payment_id: dup[0].id, bill_id: dup[0].bill_id, recipients: [] };
+    }
+    const members = await lockTenants(conn, shares.map((s) => s.tenantId));
+    const payer = members.find((m) => Number(m.id) === Number(tenantId));
+    await assertNoOverlapForAll(conn, members, input);
+
+    const ids = await insertRentRows(conn, {
+        tenantId, roomId: payer.room_id, adminId, amount: input.amount, from: input.paid_from, till: input.paid_till,
+        receivedOn: input.received_on, notes: input.notes, source: SOURCE.ADMIN, requestId: input.request_id
+    });
+    const [group] = await conn.execute(`INSERT INTO bill_groups (bill_id, billing_month, created_by) VALUES (?, ?, ?)`, [ids.billId, input.paid_from.slice(0, 7), adminId]);
+    await conn.execute(`UPDATE bills SET bill_group_id = ? WHERE id = ?`, [group.insertId, ids.billId]);
+    for (const m of members) {
+        await conn.execute(`INSERT INTO bill_group_members (bill_group_id, tenant_id) VALUES (?, ?)`, [group.insertId, m.id]);
+        await refreshPaidWindow(conn, m, { neu: { from: input.paid_from, till: input.paid_till } });
+    }
+    await BillModel.insertBillAudit(conn, {
+        bill_id: ids.billId, admin_id: adminId, action: "rent_payment_recorded", before_data: null,
+        after_data: snapshot({ cash_payment_id: ids.cashId, amount: input.amount, paid_from: input.paid_from, paid_till: input.paid_till, shared_by: members.map((m) => m.id), paid_by: tenantId }),
+        note: `Shared room rent recorded by admin for ${members.length} tenants`
+    });
+    return {
+        duplicate: false, payment_id: ids.cashId, bill_id: ids.billId,
+        recipients: members.map((m) => ({ id: m.id, name: m.full_name, billId: ids.billId, amount: input.amount, shared: true }))
+    };
+};
+
+/** One separate payment per roommate, in one transaction. */
+const recordSplit = async (conn, tenantId, input, shares, adminId) => {
+    await lockTenants(conn, shares.map((s) => s.tenantId));
+    const done = [];
+    for (const share of shares) {
+        const requestId = input.request_id ? `${input.request_id.slice(0, 50)}_${share.tenantId}` : null;
+        try {
+            const r = await applyRecord(conn, share.tenantId, { ...input, amount: share.amount, request_id: requestId }, { adminId, source: SOURCE.ADMIN });
+            done.push({ ...r, id: share.tenantId, amount: share.amount });
+        } catch (e) {
+            if (e.code === "PERIOD_OVERLAP") {
+                const [[t]] = await conn.query(`SELECT full_name FROM tenants WHERE id = ?`, [share.tenantId]);
+                e.message = `${t.full_name}: ${e.message}`;
+            }
+            throw e;
+        }
+    }
+    const fresh = done.filter((d) => !d.duplicate);
+    return {
+        duplicate: !fresh.length, payment_id: done[0].payment_id, bill_id: done[0].bill_id,
+        recipients: fresh.map((d) => ({ id: d.id, name: d.tenant_name, billId: d.bill_id, amount: d.amount, shared: false }))
+    };
+};
+
+const notifyShared = async (recipient, input) => {
+    try {
+        const TenantNotifications = require("./tenant.notification.service");
+        await TenantNotifications.sendTenantNotification(recipient.id, "BILL_PAID", {
+            title: "Room Rent Received",
+            message: `Shared room rent of ${inr(recipient.amount)} for ${prettyDay(input.paid_from)} to ${prettyDay(input.paid_till)} has been received.`,
+            entity_id: recipient.billId, entity_type: "bill", link: "/tenant-payments/history"
+        });
+    } catch (e) {
+        console.error("Shared rent notification failed:", e.message);
+    }
+};
+
 const recordPayment = async ({ tenantId, adminId, input: raw }) => {
     await ensureRentPaymentSchema();
-    const input = normalizeRecordInput(raw);
-    const result = await withTransaction((conn) => applyRecord(conn, tenantId, input, { adminId, source: SOURCE.ADMIN }));
-    if (!result.duplicate && input.notify_tenant) await notifyRecorded(tenantId, result.tenant_name, result.bill_id);
+    // In split mode each roommate has their own amount; validate the common fields with the first one.
+    const isSplit = String((raw && raw.scope) || "").toLowerCase() === "split";
+    const input = normalizeRecordInput(isSplit ? { ...raw, amount: raw.shares?.[0]?.amount } : raw);
+    if (!adminId) throw new RentPaymentError("Could not tell which admin is recording this payment.", { status: 400 });
+
+    const result = await withTransaction(async (conn) => {
+        if (input.scope === "self") {
+            const r = await applyRecord(conn, tenantId, input, { adminId, source: SOURCE.ADMIN });
+            return { ...r, recipients: r.duplicate ? [] : [{ id: tenantId, name: r.tenant_name, billId: r.bill_id, amount: input.amount, shared: false }] };
+        }
+        const shares = await resolveShares(conn, tenantId, raw, input);
+        return input.scope === "room" ? recordRoom(conn, tenantId, input, shares, adminId) : recordSplit(conn, tenantId, input, shares, adminId);
+    });
+
+    if (input.notify_tenant) {
+        for (const r of result.recipients) {
+            if (r.shared) await notifyShared(r, input);
+            else await notifyRecorded(r.id, r.name, r.billId);
+        }
+    }
     return { ...result, input };
 };
 
@@ -695,8 +899,11 @@ const recordPayment = async ({ tenantId, adminId, input: raw }) => {
 const loadManageable = async (conn, tenantId, paymentId) => {
     const [cps] = await conn.execute(
         `SELECT cp.*, DATE_FORMAT(cp.paid_from, '%Y-%m-%d') AS pf, DATE_FORMAT(cp.paid_till, '%Y-%m-%d') AS pt
-         FROM cash_payments cp WHERE cp.id = ? AND cp.tenant_id = ? FOR UPDATE`,
-        [paymentId, tenantId]
+         FROM cash_payments cp WHERE cp.id = ?
+           AND (cp.tenant_id = ? OR EXISTS (SELECT 1 FROM bill_group_members gm INNER JOIN bill_groups g ON g.id = gm.bill_group_id
+                                            WHERE g.bill_id = cp.bill_id AND gm.tenant_id = ?))
+         FOR UPDATE`,
+        [paymentId, tenantId, tenantId]
     );
     const cp = cps[0];
     if (!cp) throw new RentPaymentError("Payment not found for this tenant.", { status: 404, code: "PAYMENT_NOT_FOUND" });
@@ -707,7 +914,8 @@ const loadManageable = async (conn, tenantId, paymentId) => {
 
     const [bills] = await conn.execute(`SELECT * FROM bills WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [cp.bill_id]);
     const bill = bills[0];
-    if (!bill || Number(bill.tenant_id) !== Number(tenantId)) {
+    const memberIds = bill ? await billMemberIds(conn, bill.id, bill.tenant_id) : [];
+    if (!bill || !memberIds.includes(Number(tenantId))) {
         throw new RentPaymentError("The bill of this payment is missing or belongs to someone else.", { status: 409, code: "BILL_MISMATCH" });
     }
     if (Number(bill.electricity_amount || 0) !== 0 || Number(bill.maintenance_amount || 0) !== 0 || Number(bill.other_charges || 0) !== 0 || Number(bill.fine_amount || 0) !== 0) {
@@ -722,7 +930,7 @@ const loadManageable = async (conn, tenantId, paymentId) => {
     if (Number(proofs[0].c) > 0) {
         throw new RentPaymentError("A payment proof is attached to this bill, so it must be managed from the Bills module.", { status: 409, code: "BILL_HAS_PROOF" });
     }
-    return { cp, bill, ledger: ledger[0] };
+    return { cp, bill, ledger: ledger[0], memberIds };
 };
 
 // ---------------------------------------------------------------------------
@@ -734,8 +942,8 @@ const correctPayment = async ({ tenantId, paymentId, adminId, input: raw }) => {
     const input = normalizeRecordInput(raw);
 
     return withTransaction(async (conn) => {
-        const tenant = await loadTenantLocked(conn, tenantId);
-        const { cp, bill, ledger } = await loadManageable(conn, tenantId, paymentId);
+        await loadTenantLocked(conn, tenantId);
+        const { cp, bill, ledger, memberIds } = await loadManageable(conn, tenantId, paymentId);
 
         const today = todayStr();
         const newPaidAt = paymentDateParam(input.received_on, today);
@@ -745,7 +953,7 @@ const correctPayment = async ({ tenantId, paymentId, adminId, input: raw }) => {
             !input.received_on && (!input.notes_provided || (input.notes || null) === (cp.notes && cp.notes !== "INITIAL-RENT" ? cp.notes : null));
         if (unchanged) throw new RentPaymentError("Nothing was changed.", { status: 400, code: "NO_CHANGES" });
 
-        await assertNoOverlap(conn, tenantId, input.paid_from, input.paid_till, input.allow_overlap, ledger.id);
+        for (const id of memberIds) await assertNoOverlap(conn, id, input.paid_from, input.paid_till, input.allow_overlap, ledger.id);
 
         const before = snapshot({
             amount: oldAmount, paid_from: cp.pf, paid_till: cp.pt, payment_date: ledger.payment_date, notes: cp.notes,
@@ -767,10 +975,14 @@ const correctPayment = async ({ tenantId, paymentId, adminId, input: raw }) => {
             [input.amount, input.paid_from, input.paid_till, newPaidAt, ledger.id]
         );
 
-        const window = await refreshPaidWindow(conn, tenant, {
-            old: { from: cp.pf, till: cp.pt },
-            neu: { from: input.paid_from, till: input.paid_till }
-        });
+        let window = null;
+        for (const id of memberIds) {
+            const w = await refreshPaidWindow(conn, { id }, {
+                old: { from: cp.pf, till: cp.pt },
+                neu: { from: input.paid_from, till: input.paid_till }
+            });
+            if (id === Number(tenantId)) window = w;
+        }
 
         await BillModel.insertBillAudit(conn, {
             bill_id: bill.id, admin_id: adminId, action: "rent_payment_corrected",
@@ -791,8 +1003,8 @@ const voidPayment = async ({ tenantId, paymentId, adminId, reason: rawReason }) 
     const reason = normalizeReason(rawReason, "voiding this payment");
 
     return withTransaction(async (conn) => {
-        const tenant = await loadTenantLocked(conn, tenantId);
-        const { cp, bill, ledger } = await loadManageable(conn, tenantId, paymentId);
+        await loadTenantLocked(conn, tenantId);
+        const { cp, bill, ledger, memberIds } = await loadManageable(conn, tenantId, paymentId);
 
         const before = snapshot({
             cash_payment: { id: cp.id, amount: cp.amount, paid_from: cp.pf, paid_till: cp.pt, payment_date: cp.payment_date, notes: cp.notes, source: cp.source, verified_by: cp.verified_by },
@@ -813,7 +1025,11 @@ const voidPayment = async ({ tenantId, paymentId, adminId, reason: rawReason }) 
             try { await conn.execute(`DELETE FROM ${table} WHERE entity_type = 'bill' AND entity_id = ?`, [bill.id]); } catch (_) { /* table may not exist */ }
         }
 
-        const window = await refreshPaidWindow(conn, tenant, { old: { from: cp.pf, till: cp.pt } });
+        let window = null;
+        for (const id of memberIds) {
+            const w = await refreshPaidWindow(conn, { id }, { old: { from: cp.pf, till: cp.pt } });
+            if (id === Number(tenantId)) window = w;
+        }
 
         await BillModel.insertBillAudit(conn, {
             bill_id: bill.id, admin_id: adminId, action: "rent_payment_voided",
