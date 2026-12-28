@@ -65,10 +65,12 @@ exports.tenantComplete = async (req, res) => {
         const fee = Number(row.security_fee || 0);
         return res.json({
             success: true,
-            message: fee > 0
-                ? `You have checked out successfully. Your security deposit of ₹${fee.toLocaleString("en-IN")} will be returned to you by the property team, by cash, UPI, bank transfer or another method. Thank you for staying with us!`
-                : "You have checked out successfully. Thank you for staying with us!",
-            data: { security_fee: fee }
+            message: row.refund_status === "pending" && fee > 0
+                ? `You have checked out successfully. Your room's security of ₹${fee.toLocaleString("en-IN")}${row.security_shared_with ? " (one amount for the whole room, returned once)" : ""} will be returned by the property team, by cash, UPI, bank transfer or another method. Thank you for staying with us!`
+                : row.refund_status === "refunded"
+                    ? "You have checked out successfully. Your room's security has already been returned. Thank you for staying with us!"
+                    : "You have checked out successfully. Thank you for staying with us!",
+            data: { security_fee: row.refund_status === "pending" ? fee : 0 }
         });
     } catch (e) { return fail(res, e, "Could not complete your checkout."); }
 };
@@ -138,6 +140,6 @@ exports.refund = async (req, res) => {
         const row = await service.recordRefund(req.params.id, req.admin, {
             deduction_amount: req.body?.deduction_amount, deduction_note: req.body?.deduction_note
         });
-        return res.json({ success: true, message: "Security deposit marked as returned.", data: row });
+        return res.json({ success: true, message: "Room security marked as returned.", data: row });
     } catch (e) { return fail(res, e, "Could not record the deposit return."); }
 };

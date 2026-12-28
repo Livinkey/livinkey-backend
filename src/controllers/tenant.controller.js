@@ -109,7 +109,6 @@ const createTenant = async (req, res) => {
             tenantData.efrro_till = efrro_till || null;
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
-            tenantData.security_deposit = req.body.security_deposit;
             tenantData.rent_collected_amount = req.body.rent_collected_amount;
             tenantData.payment_date = parseInt(payment_date);
             tenantData.rent_collected = rentCollected;
@@ -378,7 +377,6 @@ const updateTenant = async (req, res) => {
             tenantData.keep_efrro = residency === 'international' && String(req.body.efrro_locked) === '1';
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
-            tenantData.security_deposit = req.body.security_deposit;
             tenantData.rent_collected_amount = req.body.rent_collected_amount;
             tenantData.payment_date = parseInt(payment_date);
             tenantData.arrival_date = arrival_date;

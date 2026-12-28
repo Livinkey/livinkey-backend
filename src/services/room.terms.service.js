@@ -26,8 +26,9 @@ const syncRoomTenants = async (conn, roomId) => {
         `UPDATE tenant_details td
          INNER JOIN tenants t ON t.id = td.tenant_id
          INNER JOIN rooms r ON r.id = td.room_id
+         LEFT JOIN room_deposits d ON d.id = td.deposit_id
          SET td.rent = COALESCE(NULLIF(r.rent, 0), td.rent),
-             td.security_fee = COALESCE(r.security_fee, td.security_fee)
+             td.security_fee = COALESCE(d.amount, r.security_fee, td.security_fee)
          WHERE td.room_id = ? AND t.role = 'tenant' AND t.is_active = 1`, [roomId]);
 };
 

@@ -19,7 +19,7 @@ const TENANT_NOTIFICATION_ENUM = [
     "payment", "payment_proof_rejected", "payment_proof_verified", "payment_reminder", "stay_expiry"
 ];
 
-async function ensureCheckoutSchema() {
+async function createCheckoutSchema() {
     const conn = await db.getConnection();
     try {
         await conn.query(`
@@ -131,4 +131,9 @@ async function ensureCheckoutSchema() {
     }
 }
 
-module.exports = ensureCheckoutSchema;
+// Run once per process, even when several callers ask at start-up (the back-fill must not run twice at once).
+let ready = null;
+module.exports = () => {
+    if (!ready) ready = createCheckoutSchema().catch((e) => { ready = null; throw e; });
+    return ready;
+};

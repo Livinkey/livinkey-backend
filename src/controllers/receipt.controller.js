@@ -330,6 +330,7 @@ const tenantRow = async (id) => {
     await require("../config/room.billing.schema")();
     const [[t]] = await db.query(
         `SELECT t.id, t.full_name, t.phone, t.country_code, t.email, td.security_fee, td.security_deposit, td.arrival_date,
+                (SELECT COUNT(*) FROM tenant_details y INNER JOIN tenants yt ON yt.id = y.tenant_id WHERE y.room_id = td.room_id AND yt.role = 'tenant' AND yt.is_active = 1) AS sharers,
                 ROUND(td.rent / GREATEST((SELECT COUNT(*) FROM tenant_details x INNER JOIN tenants xt ON xt.id = x.tenant_id WHERE x.room_id = td.room_id AND xt.role = 'tenant' AND xt.is_active = 1), 1), 2) AS rent, td.paid_from, td.paid_till, p.name AS pg_name, r.room_number
            FROM tenants t LEFT JOIN tenant_details td ON td.tenant_id = t.id LEFT JOIN pgs p ON p.id = td.pg_id LEFT JOIN rooms r ON r.id = td.room_id WHERE t.id = ?`, [id]);
     return t || null;
@@ -343,7 +344,9 @@ const prefillTenant = async (req, res) => {
         return ok(res, {
             source: "tenant", tenant_id: t.id, name: t.full_name, pg_name: t.pg_name, room_no: t.room_number, mobile: mobileOf(t), email: t.email,
             booking_from: isoDate(t.paid_from) || isoDate(t.arrival_date), booking_upto: isoDate(t.paid_till),
-            items: withAmounts({ rent: t.rent, security: t.security_deposit ?? t.security_fee }), booking_received_earlier: false, received: 0,
+            items: withAmounts({ rent: t.rent, security: t.security_deposit ?? t.security_fee })
+                .map((l) => (l.key === "security" && Number(t.sharers) > 1 ? { ...l, label: "Security Amount (whole room, paid once)" } : l)),
+            booking_received_earlier: false, received: 0,
         });
     } catch (e) { console.error("prefill tenant:", e.message); return fail(res, 500, "Could not fetch the tenant."); }
 };

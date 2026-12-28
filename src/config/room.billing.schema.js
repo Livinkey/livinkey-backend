@@ -3,7 +3,8 @@
  *
  *   rooms.rent / rooms.security_fee      -> the terms of the ROOM (single source of truth for billing)
  *   tenant_details.rent / security_fee   -> a copy of the room's terms, shown on the tenant
- *   tenant_details.security_deposit      -> what THIS tenant actually deposited (refunded at checkout)
+ *   room_deposits                        -> the security fee paid for the room, returned once
+ *                                           (tenant_details.security_deposit mirrors what is still held)
  *   bills.split_group_id                 -> links the roommates' bills created by one "Split bill"
  *   payment_proofs.payment_scope 'room'  -> one roommate paying all of those bills at once
  *
@@ -136,6 +137,7 @@ const ensureRoomBillingSchema = () => {
                                       ENUM('bill','outstanding','room') NOT NULL DEFAULT 'bill'`);
                 }
                 await migrateData(conn);
+                await require("./room.deposit.schema")(conn, addColumn);
             } finally {
                 conn.release();
             }

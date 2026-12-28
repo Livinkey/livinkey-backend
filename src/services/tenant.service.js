@@ -50,6 +50,7 @@ const toDateOrNull = (value) => {
 const RentPayments = require("./rent.payment.service");
 const ensureRoomBillingSchema = require("../config/room.billing.schema");
 const RoomTerms = require("./room.terms.service");
+const RoomDeposit = require("./room.deposit.service");
 
 // A number typed in the form, or null when it was left empty.
 const optionalAmount = (v) => (v === undefined || v === null || String(v).trim() === "" || !(Number(v) >= 0) ? null : RoomTerms.money(v));
@@ -157,8 +158,8 @@ const createTenant = async (tenantData, files = {}) => {
             // Rent & security are the ROOM's: save them on the room and apply to every occupant.
             await RoomTerms.saveRoomTerms(connection, tenantData.room_id, { rent: tenantData.rent, security: tenantData.security_fee });
             const occupants = await RoomTerms.occupantCount(connection, tenantData.room_id);
-            const deposit = optionalAmount(tenantData.security_deposit) ?? RoomTerms.shareOf(tenantData.security_fee, occupants);
-            await connection.execute(`UPDATE tenant_details SET security_deposit = ? WHERE tenant_id = ?`, [deposit, tenantId]);
+            // The security fee is the room's: roommates share one, it is never counted per person.
+            await RoomDeposit.attach(connection, tenantId, tenantData.room_id, tenantData.security_fee);
 
             // Move-in rent: recorded exactly once, and only when the admin says it was collected.
             // (rent_collected defaults to true so older clients behave as before.)
@@ -438,10 +439,7 @@ const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
             }
 
             await RoomTerms.saveRoomTerms(connection, tenantData.room_id, { rent: tenantData.rent, security: tenantData.security_fee });
-            const deposit = optionalAmount(tenantData.security_deposit);
-            if (deposit !== null) {
-                await connection.execute(`UPDATE tenant_details SET security_deposit = ? WHERE tenant_id = ?`, [deposit, tenantId]);
-            }
+            await RoomDeposit.attach(connection, tenantId, tenantData.room_id, tenantData.security_fee);
 
             if (files.otherDocuments && files.otherDocuments.length > 0) {
                 const oldDocuments = await TenantModel.getTenantDocuments(tenantId);
