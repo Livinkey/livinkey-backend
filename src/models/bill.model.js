@@ -204,6 +204,19 @@ const getUnpaidTenants = async () => {
                     )
                   )
             ), 0) AS outstanding_amount,
+            COALESCE((
+                SELECT SUM(LEAST(COALESCE(ob.fine_amount, 0), GREATEST(ob.total_amount + ob.fine_amount - ob.paid_amount, 0)))
+                FROM bills ob
+                WHERE ob.deleted_at IS NULL
+                  AND ob.status <> 'paid'
+                  AND (
+                    ob.tenant_id=t.id OR EXISTS (
+                      SELECT 1 FROM bill_group_members obgm
+                      INNER JOIN bill_groups obg ON obg.id=obgm.bill_group_id
+                      WHERE obg.bill_id=ob.id AND obgm.tenant_id=t.id
+                    )
+                  )
+            ), 0) AS outstanding_fine_amount,
             (
                 SELECT b2.status FROM bills b2
                 WHERE b2.tenant_id=t.id AND b2.deleted_at IS NULL
