@@ -1,12 +1,117 @@
 const db = require("../config/db");
+const crypto = require("crypto");
 const adminNotificationService = require("../services/admin.notification.service");
 const mailService = require("../services/mail.service");
 const messagingService = require("../services/messaging.service");
 const NotificationEventManager = require("../utils/notification.events");
 
 /**
+ * Content fingerprint for a broadcast campaign.
+ * Same admin + content + channels + recipient set => same fingerprint.
+ * force_new campaigns get a salt so intentional resends are a *new* audited campaign.
+ */
+function broadcastFingerprint({ adminId, title, message, recipient_type, tenantIds, send_push, send_email, forceSalt = null }) {
+    const sortedIds = [...tenantIds].map(Number).filter(Number.isFinite).sort((a, b) => a - b).join(",");
+    const raw = [
+        String(adminId),
+        String(recipient_type || ""),
+        String(title || "").trim(),
+        String(message || "").trim(),
+        send_push ? "1" : "0",
+        send_email ? "1" : "0",
+        sortedIds,
+        forceSalt ? `force:${forceSalt}` : "",
+    ].join("|");
+    return crypto.createHash("sha256").update(raw).digest("hex");
+}
+
+async function findCampaignByFingerprint(fingerprint) {
+    const [rows] = await db.execute(
+        `SELECT id, admin_id, title, message, status, recipient_count, created_at, completed_at, force_new
+         FROM admin_notification_campaigns WHERE fingerprint = ? LIMIT 1`,
+        [fingerprint]
+    );
+    return rows && rows[0] ? rows[0] : null;
+}
+
+async function campaignRecipientSummary(campaignId) {
+    const [rows] = await db.execute(
+        `SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN messaging_status IN ('accepted','sent','delivered') THEN 1 ELSE 0 END) AS messaging_ok,
+            SUM(CASE WHEN messaging_status = 'failed' THEN 1 ELSE 0 END) AS messaging_failed,
+            SUM(CASE WHEN messaging_status IN ('pending','unknown','queued') THEN 1 ELSE 0 END) AS messaging_unknown,
+            SUM(CASE WHEN messaging_status = 'skipped' THEN 1 ELSE 0 END) AS messaging_skipped,
+            SUM(CASE WHEN messaging_status = 'not_requested' THEN 1 ELSE 0 END) AS messaging_not_requested,
+            SUM(CASE WHEN in_app_status IN ('sent','ok') THEN 1 ELSE 0 END) AS in_app_ok,
+            SUM(CASE WHEN in_app_status = 'failed' THEN 1 ELSE 0 END) AS in_app_failed
+         FROM admin_notification_campaign_recipients WHERE campaign_id = ?`,
+        [campaignId]
+    );
+    return rows && rows[0] ? rows[0] : {};
+}
+
+/**
+ * Create campaign row. UNIQUE(fingerprint) is the atomic lock — only one winner.
+ * Returns { campaignId, existing } where existing is set if fingerprint already claimed.
+ */
+async function createCampaignRow(fields) {
+    try {
+        const [r] = await db.execute(
+            `INSERT INTO admin_notification_campaigns (
+                fingerprint, admin_id, recipient_type, title, message,
+                send_push, send_email, link, recipient_count, status, force_new, parent_campaign_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+            [
+                fields.fingerprint,
+                fields.adminId,
+                fields.recipient_type,
+                fields.title,
+                fields.message,
+                fields.send_push ? 1 : 0,
+                fields.send_email ? 1 : 0,
+                fields.link || null,
+                fields.recipient_count,
+                fields.force_new ? 1 : 0,
+                fields.parent_campaign_id || null,
+            ]
+        );
+        return { campaignId: r.insertId, existing: null };
+    } catch (e) {
+        if (e && (e.code === "ER_DUP_ENTRY" || String(e.message || "").includes("Duplicate"))) {
+            const existing = await findCampaignByFingerprint(fields.fingerprint);
+            return { campaignId: null, existing };
+        }
+        throw e;
+    }
+}
+
+async function upsertRecipient(campaignId, tenantId, patch) {
+    const cols = Object.keys(patch);
+    if (!cols.length) {
+        await db.execute(
+            `INSERT IGNORE INTO admin_notification_campaign_recipients (campaign_id, tenant_id) VALUES (?, ?)`,
+            [campaignId, tenantId]
+        );
+        return;
+    }
+    const sets = cols.map((c) => `${c} = ?`).join(", ");
+    const vals = cols.map((c) => patch[c]);
+    await db.execute(
+        `INSERT INTO admin_notification_campaign_recipients (campaign_id, tenant_id, ${cols.join(", ")})
+         VALUES (?, ?, ${cols.map(() => "?").join(", ")})
+         ON DUPLICATE KEY UPDATE ${sets}`,
+        [campaignId, tenantId, ...vals, ...vals]
+    );
+}
+
+/**
  * Send notification to tenants (individual, by PG, or all)
  * POST /api/admin-notifications/send
+ *
+ * Creates a persistent campaign with UNIQUE fingerprint. Identical content is refused
+ * forever unless force_new=true (audited new campaign). Per-tenant delivery rows track
+ * in-app and messaging outcomes so partial runs are not blindly repeated.
  */
 exports.sendTenantNotification = async (req, res) => {
     try {
@@ -19,7 +124,9 @@ exports.sendTenantNotification = async (req, res) => {
             message,
             send_push = true,
             send_email = false,
-            link = ""
+            link = "",
+            force_new = false, // explicit audited resend of same content
+            parent_campaign_id = null,
         } = req.body;
 
         if (link && !(String(link).trim().startsWith("https://") || String(link).trim().startsWith("http://"))) {
@@ -29,7 +136,6 @@ exports.sendTenantNotification = async (req, res) => {
             });
         }
 
-        // Validate required fields
         if (!recipient_type || !['individual', 'pg', 'all'].includes(recipient_type)) {
             return res.status(400).json({
                 success: false,
@@ -38,22 +144,15 @@ exports.sendTenantNotification = async (req, res) => {
         }
 
         if (!title || !title.trim()) {
-            return res.status(400).json({
-                success: false,
-                message: "Title is required"
-            });
+            return res.status(400).json({ success: false, message: "Title is required" });
         }
 
         if (!message || !message.trim()) {
-            return res.status(400).json({
-                success: false,
-                message: "Message is required"
-            });
+            return res.status(400).json({ success: false, message: "Message is required" });
         }
 
         let tenantIds = [];
 
-        // Get tenant IDs based on recipient type
         if (recipient_type === 'individual') {
             if (!tenant_ids || !Array.isArray(tenant_ids) || tenant_ids.length === 0) {
                 return res.status(400).json({
@@ -73,26 +172,20 @@ exports.sendTenantNotification = async (req, res) => {
             const connection = await db.getConnection();
             const placeholders = pg_ids.map(() => '?').join(',');
             const [tenants] = await connection.execute(
-                `
-                SELECT DISTINCT t.id 
-                FROM tenants t
-                INNER JOIN tenant_details td ON t.id = td.tenant_id
-                WHERE t.role = 'tenant' 
-                AND t.is_active = 1 
-                AND td.pg_id IN (${placeholders})
-                `,
+                `SELECT DISTINCT t.id
+                 FROM tenants t
+                 INNER JOIN tenant_details td ON t.id = td.tenant_id
+                 WHERE t.role = 'tenant'
+                 AND t.is_active = 1
+                 AND td.pg_id IN (${placeholders})`,
                 pg_ids
             );
             connection.release();
-
             tenantIds = tenants.map(t => t.id);
         } else if (recipient_type === 'all') {
             const connection = await db.getConnection();
             const [tenants] = await connection.execute(
-                `
-                SELECT id FROM tenants 
-                WHERE role = 'tenant' AND is_active = 1
-                `
+                `SELECT id FROM tenants WHERE role = 'tenant' AND is_active = 1`
             );
             connection.release();
             tenantIds = tenants.map(t => t.id);
@@ -105,148 +198,416 @@ exports.sendTenantNotification = async (req, res) => {
             });
         }
 
-        // Create notification data
+        const titleTrim = title.trim();
+        const messageTrim = message.trim();
+        const linkTrim = link && String(link).trim() ? String(link).trim() : "";
+        const wantForceNew = !!force_new;
+
+        // Content fingerprint is permanent. force_new salts it so the resend is a new campaign row.
+        const forceSalt = wantForceNew ? `${Date.now()}:${adminId}` : null;
+        const fingerprint = broadcastFingerprint({
+            adminId,
+            title: titleTrim,
+            message: messageTrim,
+            recipient_type,
+            tenantIds,
+            send_push: !!send_push,
+            send_email: !!send_email,
+            forceSalt,
+        });
+
+        const { campaignId, existing } = await createCampaignRow({
+            fingerprint,
+            adminId,
+            recipient_type,
+            title: titleTrim,
+            message: messageTrim,
+            send_push: !!send_push,
+            send_email: !!send_email,
+            link: linkTrim || null,
+            recipient_count: tenantIds.length,
+            force_new: wantForceNew,
+            parent_campaign_id: parent_campaign_id || null,
+        });
+
+        if (!campaignId && existing) {
+            let summary = {};
+            try { summary = await campaignRecipientSummary(existing.id); } catch (_) {}
+            return res.status(409).json({
+                success: false,
+                code: "DUPLICATE_BROADCAST",
+                message:
+                    "An identical notification campaign already exists. No second send was started. " +
+                    "Use force_new=true only if you intentionally need a new campaign (audited). " +
+                    "Prefer checking campaign status and retrying only failed recipients.",
+                data: {
+                    existing_campaign_id: existing.id,
+                    existing_status: existing.status,
+                    existing_created_at: existing.created_at,
+                    existing_completed_at: existing.completed_at,
+                    summary,
+                },
+            });
+        }
+
+        if (!campaignId) {
+            return res.status(500).json({ success: false, message: "Could not create campaign lock" });
+        }
+
+        // Pre-create recipient rows so partial progress is visible even if the process dies mid-run.
+        for (const tid of tenantIds) {
+            await upsertRecipient(campaignId, tid, {
+                in_app_status: "pending",
+                messaging_status: send_email ? "pending" : "not_requested",
+            });
+        }
+
         const notificationData = {
-            title: title.trim(),
-            // Signed with the sender's real name (e.g. "— Jane Doe"), never with a role label.
-            message: req.admin.name ? `${message.trim()}\n\n— ${req.admin.name}` : message.trim(),
-            entity_id: null,
-            entity_type: 'admin_message',
-            link: link && String(link).trim() ? String(link).trim() : '/tenant-notifications',
-            icon: '📢',
-            color: '#3498db'
+            title: titleTrim,
+            message: req.admin.name ? `${messageTrim}\n\n— ${req.admin.name}` : messageTrim,
+            entity_id: campaignId,
+            entity_type: "admin_message",
+            link: linkTrim || "/tenant-notifications",
+            icon: "📢",
+            color: "#3498db",
         };
 
-        // Send in-app notifications to all selected tenants
-        const sentCount = await adminNotificationService.sendNotificationsToTenants(
-            tenantIds,
-            'ADMIN_MESSAGE',
-            notificationData,
-            send_push ? { title: title.trim(), body: message.trim() } : null
-        );
+        // In-app + push (bulk). We still mark each recipient after.
+        let sentCount = 0;
+        try {
+            sentCount = await adminNotificationService.sendNotificationsToTenants(
+                tenantIds,
+                "ADMIN_MESSAGE",
+                notificationData,
+                send_push ? { title: titleTrim, body: messageTrim } : null
+            );
+            for (const tid of tenantIds) {
+                await upsertRecipient(campaignId, tid, { in_app_status: "sent" });
+            }
+        } catch (inAppErr) {
+            console.error("In-app bulk send failed:", inAppErr.message);
+            for (const tid of tenantIds) {
+                await upsertRecipient(campaignId, tid, {
+                    in_app_status: "failed",
+                    error_message: String(inAppErr.message || "in-app failed").slice(0, 500),
+                });
+            }
+        }
 
-        // Also send emails if requested
-        let emailSentCount = 0;
+        let messagingOk = 0;
+        let messagingFailed = 0;
+        let messagingSkipped = 0;
+        let messagingUnknown = 0;
+
         if (send_email) {
             const connection = await db.getConnection();
             const [tenants] = await connection.execute(
-                `
-                SELECT id, full_name, email, phone, country_code 
-                FROM tenants 
-                WHERE id IN (${tenantIds.map(() => '?').join(',')})
-                `,
+                `SELECT id, full_name, email, phone, country_code
+                 FROM tenants
+                 WHERE id IN (${tenantIds.map(() => "?").join(",")})`,
                 tenantIds
             );
             connection.release();
 
             for (const tenant of tenants) {
+                // Per-recipient key: campaign + tenant (messaging.service also appends userId).
+                const perRecipientKey = `campaign:${campaignId}:tenant:${tenant.id}`;
                 try {
                     const r = await messagingService.sendMessage({
-                        userId: tenant.id, userType: "tenant", phone: tenant.phone, countryCode: tenant.country_code,
-                        email: tenant.email, name: tenant.full_name,
-                        type: "custom", title: title.trim(), body: message.trim(),
-                        origin: "admin", adminName: req.admin.name || null,
-                        link: { target: "notifications", params: { title: title.trim() } },
-                        richEmail: () => mailService.sendCustomAdminNotificationEmail(
-                            tenant.email, tenant.full_name, title.trim(), message.trim(),
-                            req.admin.name || 'Livinkey Team', { footerNote: "Sent from system · Livinkey admin" }
-                        ),
+                        userId: tenant.id,
+                        userType: "tenant",
+                        phone: tenant.phone,
+                        countryCode: tenant.country_code,
+                        email: tenant.email,
+                        name: tenant.full_name,
+                        type: "custom",
+                        title: titleTrim,
+                        body: messageTrim,
+                        origin: "admin",
+                        adminName: req.admin.name || null,
+                        dedupKey: perRecipientKey,
+                        // Long window: campaign row is the permanent guard; this is a safety net.
+                        dedupWindowSec: 7 * 24 * 3600,
+                        link: { target: "notifications", params: { title: titleTrim, campaign_id: campaignId } },
+                        richEmail: () =>
+                            mailService.sendCustomAdminNotificationEmail(
+                                tenant.email,
+                                tenant.full_name,
+                                titleTrim,
+                                messageTrim,
+                                req.admin.name || "Livinkey Team",
+                                { footerNote: "Sent from system · Livinkey admin" }
+                            ),
+                        metadata: { campaign_id: campaignId },
                     });
-                    if (!r.skippedDuplicate) emailSentCount++;
+
+                    // sendMessage throws on hard failure; a returned object means the provider chain
+                    // accepted at least one channel (or skipped as duplicate). Bigtos has no delivery
+                    // receipts — status is acceptance, not handset proof.
+                    if (r && r.skippedDuplicate) {
+                        messagingSkipped++;
+                        await upsertRecipient(campaignId, tenant.id, {
+                            messaging_status: "skipped",
+                            messaging_channel: r.channel || null,
+                        });
+                    } else if (r) {
+                        const st =
+                            r.status === "sent" || r.status === "delivered"
+                                ? r.status
+                                : "accepted";
+                        messagingOk++;
+                        await upsertRecipient(campaignId, tenant.id, {
+                            messaging_status: st,
+                            messaging_channel: r.channel || r.primaryChannel || null,
+                            messaging_sid: r.sid || (r.whatsapp && r.whatsapp.sid) || null,
+                        });
+                    } else {
+                        messagingUnknown++;
+                        await upsertRecipient(campaignId, tenant.id, {
+                            messaging_status: "unknown",
+                        });
+                    }
                 } catch (sendError) {
-                    console.error(`Failed to deliver message to tenant ${tenant.id} on every channel:`, sendError.message);
+                    messagingFailed++;
+                    console.error(`Failed to deliver message to tenant ${tenant.id}:`, sendError.message);
+                    await upsertRecipient(campaignId, tenant.id, {
+                        messaging_status: "failed",
+                        error_message: String(sendError.message || "send error").slice(0, 500),
+                    });
                 }
             }
         }
 
-        // Log the notification (include recipient_ids JSON when column exists)
-        const connection = await db.getConnection();
+        // Mark campaign completed (partial outcomes live on recipient rows).
+        await db.execute(
+            `UPDATE admin_notification_campaigns SET status = 'completed', completed_at = NOW() WHERE id = ?`,
+            [campaignId]
+        );
+
+        // Keep legacy history log for the existing UI.
         try {
-            await connection.execute(
-                `
-                INSERT INTO admin_notification_logs (
-                    admin_id,
-                    recipient_type,
-                    recipient_count,
-                    recipient_ids,
-                    title,
-                    message,
-                    send_push,
-                    send_email,
-                    sent_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-                `,
-                [
-                    adminId,
-                    recipient_type,
-                    tenantIds.length,
-                    JSON.stringify(tenantIds),
-                    title.trim(),
-                    message.trim(),
-                    send_push ? 1 : 0,
-                    send_email ? 1 : 0
-                ]
-            );
-        } catch (logErr) {
-            // Fallback if recipient_ids column is not yet migrated
-            if (logErr && (logErr.code === 'ER_BAD_FIELD_ERROR' || String(logErr.message || '').includes('recipient_ids'))) {
+            const connection = await db.getConnection();
+            try {
                 await connection.execute(
-                    `
-                    INSERT INTO admin_notification_logs (
-                        admin_id,
-                        recipient_type,
-                        recipient_count,
-                        title,
-                        message,
-                        send_push,
-                        send_email,
-                        sent_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
-                    `,
+                    `INSERT INTO admin_notification_logs (
+                        admin_id, recipient_type, recipient_count, recipient_ids,
+                        title, message, send_push, send_email, sent_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
                     [
                         adminId,
                         recipient_type,
                         tenantIds.length,
-                        title.trim(),
-                        message.trim(),
+                        JSON.stringify(tenantIds),
+                        titleTrim,
+                        messageTrim,
                         send_push ? 1 : 0,
-                        send_email ? 1 : 0
+                        send_email ? 1 : 0,
                     ]
                 );
-            } else {
-                throw logErr;
+            } catch (logErr) {
+                if (logErr && (logErr.code === "ER_BAD_FIELD_ERROR" || String(logErr.message || "").includes("recipient_ids"))) {
+                    await connection.execute(
+                        `INSERT INTO admin_notification_logs (
+                            admin_id, recipient_type, recipient_count,
+                            title, message, send_push, send_email, sent_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
+                        [
+                            adminId,
+                            recipient_type,
+                            tenantIds.length,
+                            titleTrim,
+                            messageTrim,
+                            send_push ? 1 : 0,
+                            send_email ? 1 : 0,
+                        ]
+                    );
+                } else {
+                    throw logErr;
+                }
             }
+            connection.release();
+        } catch (logOuter) {
+            console.error("admin_notification_logs insert failed:", logOuter.message);
         }
-        connection.release();
+
+        const summary = await campaignRecipientSummary(campaignId);
 
         return res.status(200).json({
             success: true,
-            message: `Notification sent successfully`,
+            message: "Notification campaign completed",
             data: {
+                campaign_id: campaignId,
                 total_tenants: tenantIds.length,
                 in_app_sent: sentCount,
-                email_sent: emailSentCount,
-                recipient_type: recipient_type
-            }
+                messaging: {
+                    ok: messagingOk,
+                    failed: messagingFailed,
+                    skipped: messagingSkipped,
+                    unknown: messagingUnknown,
+                    requested: !!send_email,
+                },
+                summary,
+                recipient_type,
+                // Bigtos does not post delivery receipts: "accepted" is not handset proof.
+                delivery_note:
+                    "Messaging statuses reflect provider acceptance (or failure), not guaranteed WhatsApp handset delivery.",
+            },
         });
-
     } catch (error) {
         console.error("Send Tenant Notification Error:", error);
         return res.status(500).json({
             success: false,
-            message: "Internal server error"
+            message: "Internal server error",
         });
     }
 };
 
 /**
- * Get notification history (admin logs)
- * GET /api/admin-notifications/history
- * 
- * FIXED: Properly parse limit and offset as integers before using in query
- * MySQL's prepared statement protocol doesn't accept bound parameters for LIMIT/OFFSET
- * when using execute() with placeholders. We need to inline them after validation.
+ * GET /api/admin-notifications/campaigns/:id
+ * Campaign + per-recipient delivery breakdown (for partial-run inspection).
  */
+exports.getCampaign = async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!id) {
+            return res.status(400).json({ success: false, message: "Invalid campaign id" });
+        }
+        const [camps] = await db.execute(`SELECT * FROM admin_notification_campaigns WHERE id = ? LIMIT 1`, [id]);
+        if (!camps || !camps[0]) {
+            return res.status(404).json({ success: false, message: "Campaign not found" });
+        }
+        const summary = await campaignRecipientSummary(id);
+        const [recipients] = await db.execute(
+            `SELECT r.*, t.full_name, t.phone, t.email
+             FROM admin_notification_campaign_recipients r
+             LEFT JOIN tenants t ON t.id = r.tenant_id
+             WHERE r.campaign_id = ?
+             ORDER BY r.tenant_id ASC
+             LIMIT 5000`,
+            [id]
+        );
+        return res.status(200).json({
+            success: true,
+            data: { campaign: camps[0], summary, recipients },
+        });
+    } catch (error) {
+        console.error("Get Campaign Error:", error);
+        return res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+/**
+ * POST /api/admin-notifications/campaigns/:id/retry-failed
+ * Retries only recipients whose messaging_status is failed (never accepted/sent/skipped).
+ * Keeps the same campaign id; does not create a duplicate broadcast of successful rows.
+ */
+exports.retryFailedCampaignRecipients = async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!id) {
+            return res.status(400).json({ success: false, message: "Invalid campaign id" });
+        }
+        const [camps] = await db.execute(`SELECT * FROM admin_notification_campaigns WHERE id = ? LIMIT 1`, [id]);
+        if (!camps || !camps[0]) {
+            return res.status(404).json({ success: false, message: "Campaign not found" });
+        }
+        const campaign = camps[0];
+        if (!campaign.send_email) {
+            return res.status(400).json({
+                success: false,
+                message: "This campaign did not request messaging channels; nothing to retry.",
+            });
+        }
+
+        const [failed] = await db.execute(
+            `SELECT r.tenant_id, t.full_name, t.email, t.phone, t.country_code
+             FROM admin_notification_campaign_recipients r
+             INNER JOIN tenants t ON t.id = r.tenant_id
+             WHERE r.campaign_id = ? AND r.messaging_status = 'failed'`,
+            [id]
+        );
+
+        if (!failed.length) {
+            return res.status(200).json({
+                success: true,
+                message: "No failed messaging recipients to retry",
+                data: { retried: 0, campaign_id: id },
+            });
+        }
+
+        let ok = 0;
+        let stillFailed = 0;
+        let skipped = 0;
+
+        for (const tenant of failed) {
+            const perRecipientKey = `campaign:${id}:tenant:${tenant.tenant_id}:retry`;
+            try {
+                const r = await messagingService.sendMessage({
+                    userId: tenant.tenant_id,
+                    userType: "tenant",
+                    phone: tenant.phone,
+                    countryCode: tenant.country_code,
+                    email: tenant.email,
+                    name: tenant.full_name,
+                    type: "custom",
+                    title: campaign.title,
+                    body: campaign.message,
+                    origin: "admin",
+                    adminName: req.admin.name || null,
+                    dedupKey: perRecipientKey,
+                    dedupWindowSec: 7 * 24 * 3600,
+                    link: { target: "notifications", params: { title: campaign.title, campaign_id: id } },
+                    richEmail: () =>
+                        mailService.sendCustomAdminNotificationEmail(
+                            tenant.email,
+                            tenant.full_name,
+                            campaign.title,
+                            campaign.message,
+                            req.admin.name || "Livinkey Team",
+                            { footerNote: "Sent from system · Livinkey admin" }
+                        ),
+                    metadata: { campaign_id: id, retry: true },
+                });
+                if (r && r.skippedDuplicate) {
+                    skipped++;
+                    await upsertRecipient(id, tenant.tenant_id, { messaging_status: "skipped" });
+                } else if (r) {
+                    ok++;
+                    const st = r.status === "sent" || r.status === "delivered" ? r.status : "accepted";
+                    await upsertRecipient(id, tenant.tenant_id, {
+                        messaging_status: st,
+                        messaging_channel: r.channel || r.primaryChannel || null,
+                        messaging_sid: r.sid || (r.whatsapp && r.whatsapp.sid) || null,
+                        error_message: null,
+                    });
+                } else {
+                    stillFailed++;
+                    await upsertRecipient(id, tenant.tenant_id, {
+                        messaging_status: "failed",
+                        error_message: "Retry: no channel accepted",
+                    });
+                }
+            } catch (e) {
+                stillFailed++;
+                await upsertRecipient(id, tenant.tenant_id, {
+                    messaging_status: "failed",
+                    error_message: String(e.message || "retry error").slice(0, 500),
+                });
+            }
+        }
+
+        const summary = await campaignRecipientSummary(id);
+        return res.status(200).json({
+            success: true,
+            message: `Retry finished: ${ok} accepted, ${stillFailed} still failed, ${skipped} skipped`,
+            data: { campaign_id: id, retried: failed.length, ok, stillFailed, skipped, summary },
+        });
+    } catch (error) {
+        console.error("Retry Campaign Error:", error);
+        return res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
 exports.getNotificationHistory = async (req, res) => {
     try {
         // Parse and validate limit and offset as integers
@@ -403,6 +764,66 @@ exports.getNotificationRecipients = async (req, res) => {
             recipients = rows;
         }
 
+        // Resolve linked campaign (direct id or best match by content + time window).
+        let campaign = null;
+        let campaignSummary = null;
+        let campaignRecipients = null;
+        try {
+            let campaignId = log.campaign_id ? parseInt(log.campaign_id, 10) : null;
+            if (!campaignId && log.title && log.message) {
+                const [cands] = await connection.execute(
+                    `SELECT id FROM admin_notification_campaigns
+                     WHERE admin_id = ? AND title = ? AND message = ?
+                       AND created_at BETWEEN DATE_SUB(?, INTERVAL 2 HOUR) AND DATE_ADD(?, INTERVAL 2 HOUR)
+                     ORDER BY created_at DESC LIMIT 1`,
+                    [log.admin_id, log.title, log.message, log.sent_at, log.sent_at]
+                );
+                if (cands && cands[0]) campaignId = cands[0].id;
+            }
+            if (campaignId) {
+                const [camps] = await connection.execute(
+                    `SELECT * FROM admin_notification_campaigns WHERE id = ? LIMIT 1`,
+                    [campaignId]
+                );
+                if (camps && camps[0]) {
+                    campaign = camps[0];
+                    const [sumRows] = await connection.execute(
+                        `SELECT
+                            COUNT(*) AS total,
+                            SUM(CASE WHEN messaging_status IN ('accepted','sent','delivered') THEN 1 ELSE 0 END) AS messaging_ok,
+                            SUM(CASE WHEN messaging_status = 'failed' THEN 1 ELSE 0 END) AS messaging_failed,
+                            SUM(CASE WHEN messaging_status IN ('pending','unknown','queued') THEN 1 ELSE 0 END) AS messaging_unknown,
+                            SUM(CASE WHEN messaging_status = 'skipped' THEN 1 ELSE 0 END) AS messaging_skipped,
+                            SUM(CASE WHEN messaging_status = 'not_requested' THEN 1 ELSE 0 END) AS messaging_not_requested,
+                            SUM(CASE WHEN in_app_status IN ('sent','ok') THEN 1 ELSE 0 END) AS in_app_ok,
+                            SUM(CASE WHEN in_app_status = 'failed' THEN 1 ELSE 0 END) AS in_app_failed
+                         FROM admin_notification_campaign_recipients WHERE campaign_id = ?`,
+                        [campaignId]
+                    );
+                    campaignSummary = sumRows && sumRows[0] ? sumRows[0] : null;
+                    const [cRec] = await connection.execute(
+                        `SELECT r.*, t.full_name, t.phone, t.email
+                         FROM admin_notification_campaign_recipients r
+                         LEFT JOIN tenants t ON t.id = r.tenant_id
+                         WHERE r.campaign_id = ?
+                         ORDER BY
+                           CASE r.messaging_status
+                             WHEN 'failed' THEN 0
+                             WHEN 'unknown' THEN 1
+                             WHEN 'pending' THEN 2
+                             ELSE 3
+                           END,
+                           r.tenant_id ASC
+                         LIMIT 5000`,
+                        [campaignId]
+                    );
+                    campaignRecipients = cRec;
+                }
+            }
+        } catch (campErr) {
+            console.error("Campaign resolve for history detail:", campErr.message);
+        }
+
         connection.release();
         return res.status(200).json({
             success: true,
@@ -416,9 +837,13 @@ exports.getNotificationRecipients = async (req, res) => {
                     send_push: log.send_push,
                     send_email: log.send_email,
                     sent_at: log.sent_at,
-                    admin_name: log.admin_name
+                    admin_name: log.admin_name,
+                    campaign_id: campaign ? campaign.id : (log.campaign_id || null),
                 },
                 recipients,
+                campaign,
+                campaign_summary: campaignSummary,
+                campaign_recipients: campaignRecipients,
                 note: recipients.length === 0 && log.recipient_count > 0
                     ? 'Could not reconstruct recipients for this older notification (no matching in-app records found).'
                     : null

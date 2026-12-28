@@ -414,6 +414,55 @@ async function ensureSchema() {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         `).catch(e => console.error("admin_notification_prefs:", e.message));
 
+
+        // Persistent broadcast campaigns + per-recipient delivery status.
+        // Prevents identical resends without a time window, and records partial outcomes.
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS admin_notification_campaigns (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                fingerprint CHAR(64) NOT NULL,
+                admin_id INT NOT NULL,
+                recipient_type VARCHAR(20) NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                message TEXT NOT NULL,
+                send_push TINYINT(1) NOT NULL DEFAULT 1,
+                send_email TINYINT(1) NOT NULL DEFAULT 0,
+                link VARCHAR(500) NULL,
+                recipient_count INT NOT NULL DEFAULT 0,
+                status VARCHAR(20) NOT NULL DEFAULT 'running',
+                force_new TINYINT(1) NOT NULL DEFAULT 0,
+                parent_campaign_id BIGINT UNSIGNED NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                completed_at DATETIME NULL,
+                UNIQUE KEY uq_anc_fingerprint (fingerprint),
+                KEY idx_anc_admin_created (admin_id, created_at),
+                KEY idx_anc_status (status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `).catch(e => console.error("admin_notification_campaigns:", e.message));
+
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS admin_notification_campaign_recipients (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                campaign_id BIGINT UNSIGNED NOT NULL,
+                tenant_id INT NOT NULL,
+                in_app_status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                messaging_status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                messaging_channel VARCHAR(20) NULL,
+                messaging_sid VARCHAR(64) NULL,
+                error_message VARCHAR(500) NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_ancr_campaign_tenant (campaign_id, tenant_id),
+                KEY idx_ancr_tenant (tenant_id),
+                KEY idx_ancr_msg_status (messaging_status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `).catch(e => console.error("admin_notification_campaign_recipients:", e.message));
+
+        await addColumnIfMissing(conn, "admin_notification_logs", "campaign_id", "campaign_id BIGINT UNSIGNED NULL").catch(() => {});
+        try {
+            await conn.query(`CREATE INDEX idx_anl_campaign ON admin_notification_logs (campaign_id)`);
+        } catch (_) { /* index may already exist */ }
+
+
         console.log("✅ Admin console schema ready");
     } catch (error) {
         console.error("❌ Admin console schema setup failed:", error.message);

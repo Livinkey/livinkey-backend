@@ -19,7 +19,20 @@ router.post(
     adminNotificationController.sendTenantNotification
 );
 
+// Campaign status + selective retry of failed messaging recipients only
+router.get(
+    "/campaigns/:id",
+    permissionMiddleware("tenants", "view"),
+    adminNotificationController.getCampaign
+);
+router.post(
+    "/campaigns/:id/retry-failed",
+    permissionMiddleware("tenants", "view"),
+    adminNotificationController.retryFailedCampaignRecipients
+);
+
 // Get notification history
+
 router.get(
     "/history",
     permissionMiddleware("tenants", "view"),

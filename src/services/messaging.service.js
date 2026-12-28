@@ -53,7 +53,8 @@ const noticeFor = (composed, type, userKind) => {
 };
 
 const ALL_CHANNELS = ["whatsapp", "sms", "email"];
-const DEDUP_WINDOW_MS = 8000;
+// In-memory guard must outlast a slow "send to all" request so a retry from the same process is blocked.
+const DEDUP_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const recentSends = new Map(); // key -> timestamp
 
 const LABEL = { whatsapp: "WhatsApp", sms: "SMS", email: "Email" };
@@ -461,7 +462,15 @@ const sendMessage = async ({
 
     const autoKey = [userId || "", rcpt.numbers.map((n) => n.e164).join(","), rcpt.email || "", type, composed.whatsapp.text].join("|");
     const key = dedupKey ? `${dedupKey}|${userId || rcpt.e164 || rcpt.email || ""}` : autoKey;
-    const windowSec = Number(dedupWindowSec) > 0 ? Number(dedupWindowSec) : origin === "admin" ? 20 : type === "otp" ? 30 : 120;
+    // Admin broadcasts are slow (many tenants). A short window lets a retry after a timeout
+    // double every WhatsApp. Keep admin / custom admin-origin messages blocked for 1 hour.
+    const windowSec = Number(dedupWindowSec) > 0
+        ? Number(dedupWindowSec)
+        : origin === "admin"
+            ? 3600
+            : type === "otp"
+                ? 30
+                : 120;
     if (isDuplicateSend(key) || !(await claimInDb(key, windowSec))) {
         results.skippedDuplicate = true;
         console.warn("[messaging] duplicate send skipped:", type, userId || rcpt.e164);
