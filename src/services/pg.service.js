@@ -1,5 +1,9 @@
 const db = require("../config/db");
 const PGModel = require("../models/pg.model");
+const ensureRoomBillingSchema = require("../config/room.billing.schema");
+const RoomTerms = require("./room.terms.service");
+
+const roomSecurity = (room, pg) => (room.security_fee === undefined || room.security_fee === null || room.security_fee === "" ? null : Number(room.security_fee));
 const { uploadFile, deleteFile } = require("./upload.service");
 const NotificationEventManager = require("../utils/notification.events");
 
@@ -8,6 +12,7 @@ const NotificationEventManager = require("../utils/notification.events");
 // =============================================
 
 const createPG = async (pgData, files = {}) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
     let createdPG = null;
     const uploadedCloudFiles = [];
@@ -102,7 +107,8 @@ const createPG = async (pgData, files = {}) => {
                     floorId,
                     roomData.room_number,
                     parseInt(roomData.capacity),
-                    roomData.rent || pgData.rent || 0
+                    roomData.rent || pgData.rent || 0,
+                    roomSecurity(roomData) ?? (pgData.security_fee || 0)
                 );
             }
         }
@@ -146,6 +152,7 @@ const getPGStats = async () => {
 // FIXED: updatePG - Safe room preservation
 // ============================================
 const updatePG = async (pgId, pgData, files = {}) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
     let updatedPG = null;
 
@@ -363,26 +370,29 @@ const updatePG = async (pgId, pgData, files = {}) => {
                     // ✅ UPDATE existing room (KEEPS SAME ID - TENANTS SAFE!)
                     await connection.execute(
                         `UPDATE rooms 
-                         SET capacity = ?, rent = ?, is_active = 1, deleted_at = NULL 
+                         SET capacity = ?, rent = ?, security_fee = COALESCE(?, security_fee), is_active = 1, deleted_at = NULL 
                          WHERE id = ? AND room_number = ?`,
                         [
                             parseInt(roomData.capacity), 
                             roomData.rent || pgData.rent || 0,
+                            roomSecurity(roomData),
                             existingRoom[0].id,
                             roomData.room_number
                         ]
                     );
+                    await RoomTerms.syncRoomTenants(connection, existingRoom[0].id);
                     activeRoomIds.push(existingRoom[0].id);
                 } else {
                     // ✅ INSERT new room
                     const [result] = await connection.execute(
-                        `INSERT INTO rooms (floor_id, room_number, capacity, rent, is_active)
-                         VALUES (?, ?, ?, ?, 1)`,
+                        `INSERT INTO rooms (floor_id, room_number, capacity, rent, security_fee, is_active)
+                         VALUES (?, ?, ?, ?, ?, 1)`,
                         [
                             floorId,
                             roomData.room_number,
                             parseInt(roomData.capacity),
-                            roomData.rent || pgData.rent || 0
+                            roomData.rent || pgData.rent || 0,
+                            roomSecurity(roomData) ?? (pgData.security_fee || 0)
                         ]
                     );
                     activeRoomIds.push(result.insertId);

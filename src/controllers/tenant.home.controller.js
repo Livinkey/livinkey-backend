@@ -244,7 +244,13 @@ const getTenantHomeData = async (req, res) => {
 
         const today = toDateOnly(new Date());
 
-        const monthlyRent = parseFloat(tenant.rent) || 0;
+        // Rent is the room's; this tenant's part is an equal share of it.
+        const [[sharing]] = await db.execute(
+            `SELECT COUNT(*) AS c FROM tenant_details me
+              INNER JOIN tenant_details td ON td.room_id = me.room_id
+              INNER JOIN tenants t ON t.id = td.tenant_id
+             WHERE me.tenant_id = ? AND t.role = 'tenant' AND t.is_active = 1`, [tenant.id ?? req.tenant.id]);
+        const monthlyRent = Math.round((parseFloat(tenant.rent) || 0) / Math.max(1, Number(sharing.c)) * 100) / 100;
         const paidFromValid = isValidDate(tenant.paid_from);
         const paidTillValid = isValidDate(tenant.paid_till);
 

@@ -117,7 +117,7 @@ const suggestDates = async ({ issueType, after, pgId = null, count = 3 }) => {
 const slotError = async ({ issueType, date, pgId }) => {
     const limit = await limitFor(issueType);
     const suggestions = await suggestDates({ issueType, after: date, pgId }).catch(() => []);
-    const err = new Error(`All ${limit} ${issueType} slots on ${prettyDate(date)} are booked. Please choose another date.`);
+    const err = new Error(`All ${issueType} slots on ${prettyDate(date)} are booked. Please choose another date.`);
     err.status = 409;
     err.code = "SLOT_FULL";
     err.details = { issue_type: issueType, date, limit, suggested_dates: suggestions };

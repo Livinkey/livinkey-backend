@@ -132,8 +132,8 @@ exports.downloadAcceptedAgreement = async (req, res) => {
     st = field(st,425,604,130,42,'NATIONALITY',row.nationality);
     st = section(st,548,'RENT INFORMATION');
     st = field(st,40,537,170,42,'DATE OF JOINING',row.arrival_date ? new Date(row.arrival_date).toLocaleDateString('en-IN') : '');
-    st = field(st,210,537,170,42,'MONTHLY RENT (RS.)',row.rent);
-    st = field(st,380,537,175,42,'SECURITY DEPOSIT (RS.)',row.security_fee);
+    st = field(st,210,537,170,42,'ROOM RENT / MONTH (RS.)',row.rent);
+    st = field(st,380,537,175,42,'ROOM SECURITY (RS.)',row.security_fee);
     st = field(st,40,495,255,38,'MONTHLY PAYMENT DATE',row.payment_date);
     st = field(st,295,495,260,38,'AGREEMENT STATUS','Electronically accepted');
     st = section(st,445,'TERMS & CONDITIONS');

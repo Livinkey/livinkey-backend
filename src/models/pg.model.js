@@ -81,13 +81,13 @@ const createFloor = async (connection, pgId, floorNumber) => {
     return result.insertId;
 };
 
-const createRoom = async (connection, floorId, roomNumber, capacity, rent = null) => {
+const createRoom = async (connection, floorId, roomNumber, capacity, rent = null, securityFee = null) => {
     const [result] = await connection.execute(
         `
-        INSERT INTO rooms (floor_id, room_number, capacity, rent, is_active)
-        VALUES (?, ?, ?, ?, 1)
+        INSERT INTO rooms (floor_id, room_number, capacity, rent, security_fee, is_active)
+        VALUES (?, ?, ?, ?, ?, 1)
         `,
-        [floorId, roomNumber, capacity, rent]
+        [floorId, roomNumber, capacity, rent, securityFee]
     );
     return result.insertId;
 };
@@ -197,6 +197,7 @@ const getRoomsByFloorId = async (floorId) => {
             r.room_number,
             r.capacity,
             r.rent,
+            r.security_fee,
             r.is_active,
             COALESCE(ro.occupied_count, 0) as occupied_count
         FROM rooms r
@@ -220,6 +221,7 @@ const getRoomsByPGId = async (pgId) => {
             r.room_number,
             r.capacity,
             r.rent,
+            r.security_fee,
             r.floor_id,
             r.is_active,
             COALESCE(ro.occupied_count, 0) as occupied_count
@@ -245,6 +247,7 @@ const getRoomsWithTenantCount = async (pgId) => {
             r.room_number,
             r.capacity,
             r.rent,
+            r.security_fee,
             r.floor_id,
             r.is_active,
             COALESCE(ro.occupied_count, 0) as occupied_count,
@@ -629,7 +632,7 @@ const activateRoom = async (connection, roomId) => {
 const getRoomByNumber = async (pgId, roomNumber) => {
     const [rows] = await db.execute(
         `
-        SELECT r.id, r.room_number, r.capacity, r.rent, r.floor_id
+        SELECT r.id, r.room_number, r.capacity, r.rent, r.security_fee, r.floor_id
         FROM rooms r
         INNER JOIN floors f ON r.floor_id = f.id
         WHERE f.pg_id = ? AND r.room_number = ? AND r.is_active = 1

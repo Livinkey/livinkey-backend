@@ -43,7 +43,7 @@ exports.login = async (req, res) => {
                 td.c_form_number,
                 td.efrro_from,
                 td.efrro_till,
-                td.security_fee,
+                COALESCE(td.security_deposit, td.security_fee) AS security_fee,
                 p.name as pg_name,
                 r.room_number,
                 t.nationality,

@@ -33,6 +33,7 @@
 
 const db = require("../config/db");
 const BillModel = require("../models/bill.model");
+const { splitEvenly } = require("./room.terms.service");
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -640,7 +641,7 @@ const listTenantPayments = async (tenantId) => {
     return {
         room: occupants.length > 1 ? {
             room_number: occupants[0].room_number,
-            occupants,
+            occupants: occupants.map((o) => ({ ...o, share: splitEvenly(o.rent, occupants.length)[0] })),
             suggested: suggestNextPeriod({ paid_till: latestTill, arrival_date: tenant.arrival_date, rent: roomRent })
         } : null,
         open_bills: await findOpenBills(db, tenantId),
@@ -650,7 +651,7 @@ const listTenantPayments = async (tenantId) => {
             is_active: tenant.status === "active" && Number(tenant.is_active) !== 0
         },
         window: { paid_from: tenant.paid_from, paid_till: tenant.paid_till, source: windowSource, coverage },
-        suggested: suggestNextPeriod(tenant),
+        suggested: suggestNextPeriod({ ...tenant, rent: splitEvenly(Number(tenant.rent || 0), occupants.length || 1)[0] }),
         payments,
         warnings
     };

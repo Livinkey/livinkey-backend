@@ -6,6 +6,9 @@ const { uploadFile, deleteFile } = require("./upload.service");
 const paymentService = require("./payment.service");
 const messagingService = require("./messaging.service");
 const tenantNotificationService = require("./tenant.notification.service");
+const crypto = require("crypto");
+const ensureRoomBillingSchema = require("../config/room.billing.schema");
+const RoomTerms = require("./room.terms.service");
 
 /**
  * Deliver a message to a tenant: WhatsApp first, then SMS (if configured), and the dedicated
@@ -209,7 +212,10 @@ const regenerateBillQRCodes = async (billId, billData, totalDue) => {
 };
 
 // ============ CREATE BILL ============
-const createBill = async (billData, files = {}) => {
+// `internal` is only set by server code (never from a request): the already-computed
+// rent share and the id linking the roommates' split bills.
+const createBill = async (billData, files = {}, internal = {}) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
     const uploadedCloudFiles = [];
     let tempFiles = [];
@@ -243,17 +249,17 @@ const createBill = async (billData, files = {}) => {
         }
         billData.room_id = assignmentRows[0].room_id;
 
-        // Group bills pass the combined rent of all occupants explicitly. For a
-        // normal bill the rent is ALWAYS the tenant's own recorded rent.
-        if (String(billData.bill_mode || '') !== 'group') {
-            const ownRent = Number(assignmentRows[0].rent);
-            if (Number.isFinite(ownRent) && ownRent > 0) {
-                billData.rent_amount = ownRent;
-            }
+        // RENT RULE: rent belongs to the ROOM. One shared bill charges it once;
+        // separate bills each charge an equal share of it.
+        const roomRent = Number(assignmentRows[0].room_rent);
+        if (!Number.isFinite(roomRent) || roomRent <= 0) {
+            throw new Error(`Room ${assignmentRows[0].room_number} has no rent set. Set the room rent before creating a bill.`);
         }
-        const rentInput = Number(billData.rent_amount);
-        if (!Number.isFinite(rentInput) || rentInput <= 0) {
-            throw new Error("Rent amount must be greater than 0. Set the tenant's rent first.");
+        if (internal.rentAmount !== undefined) {
+            billData.rent_amount = internal.rentAmount;
+        } else {
+            const count = await RoomTerms.occupantCount(connection, billData.room_id);
+            billData.rent_amount = RoomTerms.shareOf(roomRent, count);
         }
 
         // Multiple bills are intentionally allowed. A tenant may have any number
@@ -471,6 +477,9 @@ const createBill = async (billData, files = {}) => {
             daily_fine_rate: Number(billData.daily_fine_rate || 100),
             max_fine: Number(billData.max_fine || 0)
         });
+        if (internal.splitGroupId) {
+            await connection.execute(`UPDATE bills SET split_group_id = ? WHERE id = ?`, [internal.splitGroupId, billId]);
+        }
 
         await BillModel.insertBillAudit(connection, {
             bill_id: billId,
@@ -1918,6 +1927,7 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         ? 'group'
         : 'individual';
 
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
@@ -1976,18 +1986,12 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         // multiple active tenants. This is enforced server-side as well as in
         // the admin UI so the billing rule cannot be bypassed by a client.
         const mode = requestedMode === 'group' && occupantCount > 1 ? 'group' : 'individual';
-        // RENT RULE: every tenant is billed the rent recorded on THEIR OWN tenant
-        // record (tenant_details.rent) - never the PG/room list price. A shared
-        // (full) room bill charges that rent once (see GROUP BILL RULE below).
-        const round2 = (n) => Math.round(Number(n) * 100) / 100;
-        const tenantRents = allOccupants.map(x => round2(x.rent || 0));
-        const badRent = allOccupants.find((x, i) => !Number.isFinite(tenantRents[i]) || tenantRents[i] <= 0);
-        if (badRent) {
-            throw new Error(`${badRent.full_name} has no valid rent recorded. Edit the tenant and set their rent before creating a bill.`);
+        // RENT RULE: the rent is the ROOM's rent, never a sum of per-tenant values.
+        // Full bill: charged once. Split bill: divided equally between the occupants.
+        const roomTotalRent = RoomTerms.money(members[0].room_rent);
+        if (!(roomTotalRent > 0)) {
+            throw new Error(`Room ${members[0].room_number} has no rent set. Set the room rent (tenant form or PG Management) before creating a bill.`);
         }
-        // GROUP BILL RULE: roommates share ONE bill, so the rent is charged ONCE (the room's rent),
-        // never summed per tenant. If the occupants' recorded rents differ, the highest one is used.
-        const roomTotalRent = round2(Math.max(...tenantRents));
 
         const electricity = Number(billData.electricity_amount || 0);
         const maintenance = Number(billData.maintenance_amount || 0);
@@ -1996,18 +2000,10 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
             throw new Error("Bill charges must be valid non-negative amounts.");
         }
 
-        // In Split Bill mode rent is each tenant's own rent; electricity,
-        // maintenance and other charges are split equally. Allocate cents
-        // deterministically so the tenant bills always add back to the exact
-        // original room bill (the final tenant receives any 0.01 remainder).
-        const allocateEvenly = (value) => {
-            const base = Math.floor((value / occupantCount) * 100) / 100;
-            const allocations = Array.from({ length: occupantCount }, () => base);
-            const remainder = Math.round((value - base * occupantCount) * 100) / 100;
-            allocations[allocations.length - 1] = Math.round((base + remainder) * 100) / 100;
-            return allocations;
-        };
-        const rentAllocations = tenantRents; // each tenant's own recorded rent
+        // Split mode divides everything equally. Paise are allocated so the
+        // tenant bills always add back to the exact room bill.
+        const allocateEvenly = (value) => RoomTerms.splitEvenly(value, occupantCount);
+        const rentAllocations = allocateEvenly(roomTotalRent);
         const electricityAllocations = allocateEvenly(electricity);
         const maintenanceAllocations = allocateEvenly(maintenance);
         const otherAllocations = allocateEvenly(other);
@@ -2032,7 +2028,7 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
                 other_charges: other,
                 bill_mode: 'group',
                 skipEmail: true
-            }, files);
+            }, files, { rentAmount: roomTotalRent });
 
             const groupConnection = await db.getConnection();
             try {
@@ -2096,6 +2092,7 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
             }
         }
 
+        const splitGroupId = occupantCount > 1 ? crypto.randomUUID() : null;
         const results = [];
         for (let occupantIndex = 0; occupantIndex < allOccupants.length; occupantIndex++) {
             const tenant = allOccupants[occupantIndex];
@@ -2108,7 +2105,7 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
                     maintenance_amount: maintenanceAllocations[occupantIndex],
                     other_charges: otherAllocations[occupantIndex],
                     bill_mode: 'individual'
-                }, files);
+                }, files, { rentAmount: rentAllocations[occupantIndex], splitGroupId });
                 results.push({ tenant_id: tenant.tenant_id, success: true, bill });
             } catch (error) {
                 results.push({ tenant_id: tenant.tenant_id, success: false, message: error.message });

@@ -104,11 +104,12 @@ const loadRequest = async (executor, id, lock = false) => {
 };
 
 const loadTenantSnapshot = async (executor, tenantId, lock = false) => {
+    await require("../config/room.billing.schema")();
     // Lock ONLY the tenant row (joined room / PG rows must stay free for other work).
     if (lock) await executor.execute(`SELECT id FROM tenants WHERE id = ? FOR UPDATE`, [tenantId]);
     const [rows] = await executor.execute(
         `SELECT t.id, t.full_name, t.email, t.country_code, t.phone, t.status, t.is_active, t.role,
-                td.pg_id, td.room_id, td.security_fee, ${D("td.arrival_date")} AS arrival_date,
+                td.pg_id, td.room_id, COALESCE(td.security_deposit, td.security_fee) AS security_fee, ${D("td.arrival_date")} AS arrival_date,
                 p.name AS pg_name, r.room_number
          FROM tenants t
          LEFT JOIN tenant_details td ON td.tenant_id = t.id

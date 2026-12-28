@@ -27,7 +27,7 @@ exports.getProfile = async (req, res) => {
                 td.efrro_from,
                 td.efrro_till,
                 td.rent,
-                td.security_fee,
+                COALESCE(td.security_deposit, td.security_fee) AS security_fee,
                 td.payment_date,
                 td.arrival_date,
                 td.period_of_stay,

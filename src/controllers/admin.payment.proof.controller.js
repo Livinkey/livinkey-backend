@@ -2,6 +2,8 @@ const bcrypt = require("bcrypt");
 const crypto = require("crypto");
 const db = require("../config/db");
 const billService = require("../services/bill.service");
+const RoomPay = require("../services/room.payment.service");
+const ensureRoomBillingSchema = require("../config/room.billing.schema");
 const { deleteFile } = require("../services/upload.service");
 // FIXED: needed to notify the tenant when their proof is verified/rejected
 const NotificationEventManager = require("../utils/notification.events");
@@ -148,6 +150,7 @@ exports.getPaymentProofs = async (req, res) => {
  * GET /api/bills/payment-proofs/:id
  */
 exports.getPaymentProofById = async (req, res) => {
+    await ensureRoomBillingSchema().catch(() => {});
     try {
         const { id } = req.params;
 
@@ -230,6 +233,7 @@ exports.getPaymentProofById = async (req, res) => {
                 allocation_preview_error: proof.allocation_preview_error || null,
                 allocation_preview: allocationPreview.map(a => ({
                     bill_id:a.bill_id,
+                    tenant_name:a.tenant_name,
                     amount:a.amount,
                     due_before:a.due_before,
                     due_after:a.due_after,
@@ -295,7 +299,9 @@ const buildVerificationAllocations = async (connection, proof, lock = true) => {
     const amount = Number(proof.amount_paid);
     const scope = proof.payment_scope || 'bill';
 
-    const rows = scope === 'outstanding'
+    const rows = scope === 'room'
+        ? await RoomPay.getRoomRows(connection, proof.tenant_id, proof.payment_target_bill_id || proof.bill_id, { lock })
+        : scope === 'outstanding'
         ? await getOutstandingRowsForTenant(connection, proof.tenant_id, lock)
         : await (async () => {
             const lockClause = lock ? " FOR UPDATE" : "";
@@ -321,7 +327,7 @@ const buildVerificationAllocations = async (connection, proof, lock = true) => {
         throw new Error(`Proof amount ₹${amount.toFixed(2)} exceeds the current outstanding amount ₹${totalOutstanding.toFixed(2)}.`);
     }
 
-    const dueBefore = scope === 'outstanding'
+    const dueBefore = scope !== 'bill'
         ? Number(proof.due_before_payment || totalOutstanding)
         : Math.max(Number(rows[0].due_amount || 0), 0);
 
@@ -341,7 +347,7 @@ const buildVerificationAllocations = async (connection, proof, lock = true) => {
         const allocation = Math.min(remaining, due);
         const leavesBalance = allocation < due - 0.005;
 
-        if (leavesBalance && row.has_verified_partial) {
+        if (leavesBalance && row.has_verified_partial && scope !== 'room') {
             throw new Error(
                 `Bill #${row.id} already has a verified partial payment. The payment must settle its remaining due of ₹${due.toFixed(2)}.`
             );
@@ -349,6 +355,7 @@ const buildVerificationAllocations = async (connection, proof, lock = true) => {
 
         allocations.push({
             bill_id: Number(row.id),
+            tenant_name: row.tenant_name,
             amount: Number(allocation.toFixed(2)),
             due_before: Number(due.toFixed(2)),
             due_after: Number(Math.max(due - allocation, 0).toFixed(2)),
@@ -365,6 +372,7 @@ const buildVerificationAllocations = async (connection, proof, lock = true) => {
 };
 
 exports.verifyPaymentProof = async (req, res) => {
+    await ensureRoomBillingSchema().catch(() => {});
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
@@ -433,11 +441,11 @@ exports.verifyPaymentProof = async (req, res) => {
                 adminId,
                 paid_from || null,
                 paid_till || null,
-                allocation.scope === 'outstanding'
+                allocation.scope !== 'bill'
                     ? allocation.total_outstanding
                     : allocation.allocations[0].due_before,
                 Math.max(
-                    (allocation.scope === 'outstanding'
+                    (allocation.scope !== 'bill'
                         ? allocation.total_outstanding
                         : allocation.allocations[0].due_before) - amount,
                     0
@@ -595,6 +603,17 @@ exports.verifyPaymentProof = async (req, res) => {
                               full_name: proof.tenant_name || "Tenant",
                           },
                       ];
+
+                // Room payment: the roommate whose share was paid is told as well.
+                if (!groupTenants.length && allocation.scope === 'room') {
+                    const [[owner]] = await db.execute(
+                        `SELECT t.id, t.full_name FROM bills b INNER JOIN tenants t ON t.id = b.tenant_id WHERE b.id = ?`,
+                        [a.bill_id]
+                    );
+                    if (owner && Number(owner.id) !== Number(proof.tenant_id)) {
+                        notifyTargets.push({ id: Number(owner.id), full_name: owner.full_name || "Tenant" });
+                    }
+                }
 
                 if (!notifyTargets.some((t) => t.id === Number(proof.tenant_id))) {
                     notifyTargets.push({

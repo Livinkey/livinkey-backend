@@ -223,6 +223,7 @@ app.runBackgroundSetup = () => {
         // e-FRRO reads that were interrupted by a restart are picked up again.
         .then(() => require("./services/efrro.dates.service").resumePending())
         .catch(err => console.error("Admin console schema init error:", err));
+    require("./config/room.billing.schema")().catch(err => console.error("Room billing schema init error:", err));
     require("./config/developer.schema")().catch(err => console.error("Developer schema init error:", err));
     require("./config/receipts.stories.schema")().catch(err => console.error("Receipts/Stories schema init error:", err));
     require("./config/checkout.schema")().catch(err => console.error("Checkout schema init error:", err));

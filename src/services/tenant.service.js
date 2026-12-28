@@ -48,8 +48,14 @@ const toDateOrNull = (value) => {
 // Creating a tenant records the move-in rent once (when it was collected); editing a tenant
 // never touches bills, payments or the paid window.
 const RentPayments = require("./rent.payment.service");
+const ensureRoomBillingSchema = require("../config/room.billing.schema");
+const RoomTerms = require("./room.terms.service");
+
+// A number typed in the form, or null when it was left empty.
+const optionalAmount = (v) => (v === undefined || v === null || String(v).trim() === "" || !(Number(v) >= 0) ? null : RoomTerms.money(v));
 
 const createTenant = async (tenantData, files = {}) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
     let createdTenant = null;
 
@@ -148,6 +154,12 @@ const createTenant = async (tenantData, files = {}) => {
                 document_resource_type: documentResourceType
             });
 
+            // Rent & security are the ROOM's: save them on the room and apply to every occupant.
+            await RoomTerms.saveRoomTerms(connection, tenantData.room_id, { rent: tenantData.rent, security: tenantData.security_fee });
+            const occupants = await RoomTerms.occupantCount(connection, tenantData.room_id);
+            const deposit = optionalAmount(tenantData.security_deposit) ?? RoomTerms.shareOf(tenantData.security_fee, occupants);
+            await connection.execute(`UPDATE tenant_details SET security_deposit = ? WHERE tenant_id = ?`, [deposit, tenantId]);
+
             // Move-in rent: recorded exactly once, and only when the admin says it was collected.
             // (rent_collected defaults to true so older clients behave as before.)
             if (tenantData.rent_collected !== false) {
@@ -155,7 +167,7 @@ const createTenant = async (tenantData, files = {}) => {
                     tenantId,
                     roomId: tenantData.room_id,
                     adminId: tenantData.created_by,
-                    rent: tenantData.rent,
+                    rent: optionalAmount(tenantData.rent_collected_amount) || RoomTerms.shareOf(tenantData.rent, occupants),
                     paidFrom: tenantData.paid_from,
                     paidTill: tenantData.paid_till
                 });
@@ -287,6 +299,7 @@ const getGuestStats = async () => {
 // context: { adminId, newPayment } - newPayment optionally records ONE new rent payment in the same
 // transaction as the profile edit (all-or-nothing). Without it, no payment is ever touched.
 const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
 
     try {
@@ -422,6 +435,12 @@ const updateTenant = async (tenantId, tenantData, files = {}, context = {}) => {
                     `UPDATE tenant_details SET room_id = ? WHERE tenant_id = ?`,
                     [tenantData.room_id, tenantId]
                 );
+            }
+
+            await RoomTerms.saveRoomTerms(connection, tenantData.room_id, { rent: tenantData.rent, security: tenantData.security_fee });
+            const deposit = optionalAmount(tenantData.security_deposit);
+            if (deposit !== null) {
+                await connection.execute(`UPDATE tenant_details SET security_deposit = ? WHERE tenant_id = ?`, [deposit, tenantId]);
             }
 
             if (files.otherDocuments && files.otherDocuments.length > 0) {

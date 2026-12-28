@@ -4,6 +4,8 @@ const { generatePaymentReceipt } = require("../services/receipt.service");
 const paymentService = require("../services/payment.service");
 const fs = require("fs");
 const { generateQRCode } = require("../utils/helpers");
+const RoomPay = require("../services/room.payment.service");
+const ensureRoomBillingSchema = require("../config/room.billing.schema");
 // FIXED: needed to notify admins when a tenant submits a payment proof
 const NotificationEventManager = require("../utils/notification.events");
 
@@ -52,10 +54,7 @@ const getTenantOutstandingRows = async (connection, tenantId, { lock = false } =
                 SELECT 1 FROM bill_payments bp
                 WHERE bp.bill_id=b.id AND bp.is_partial=1
             ) AS has_verified_partial,
-            EXISTS(
-                SELECT 1 FROM payment_proofs pp
-                WHERE pp.bill_id=b.id AND pp.status='pending'
-            ) AS has_pending_payment_proof
+            ${RoomPay.pendingProofSql("b")} AS has_pending_payment_proof
         FROM bills b
         LEFT JOIN rooms r ON r.id=b.room_id
         WHERE
@@ -86,6 +85,35 @@ const buildPaymentAllocationPreview = async (connection, tenantId, {
     if (!Number.isFinite(requested) || requested <= 0) {
         throw new Error("Payment amount must be greater than 0.");
     }
+    await ensureRoomBillingSchema();
+
+    // Whole room: every roommate's share of one split bill, always in full.
+    if (scope === 'room') {
+        if (!billId) throw new Error("Bill ID is required for a room payment.");
+        const roomRows = await RoomPay.getRoomRows(connection, tenantId, billId, { lock });
+        if (!roomRows.length) throw new Error("This room bill is already fully paid.");
+        const total = roomRows.reduce((sum, r) => sum + Number(r.due_amount), 0);
+        if (Math.abs(requested - total) > 0.005) {
+            throw new Error(`To pay for the whole room, pay the full amount of ₹${total.toFixed(2)}. Please refresh if it has changed.`);
+        }
+        if (await RoomPay.hasPendingProof(connection, roomRows.map(r => r.id))) {
+            throw new Error("A payment for this room bill is already awaiting admin verification.");
+        }
+        return {
+            scope,
+            target_bill_id: Number(billId),
+            amount: Number(total.toFixed(2)),
+            total_outstanding: Number(total.toFixed(2)),
+            allocations: roomRows.map(row => ({
+                bill_id: Number(row.id),
+                amount: Number(Number(row.due_amount).toFixed(2)),
+                due_before: Number(Number(row.due_amount).toFixed(2)),
+                due_after: 0,
+                is_partial: false,
+                row
+            }))
+        };
+    }
 
     let rows;
     if (scope === 'bill') {
@@ -104,7 +132,7 @@ const buildPaymentAllocationPreview = async (connection, tenantId, {
                 r.room_number,
                 GREATEST(b.total_amount + b.fine_amount - b.paid_amount, 0) AS due_amount,
                 EXISTS(SELECT 1 FROM bill_payments bp WHERE bp.bill_id=b.id AND bp.is_partial=1) AS has_verified_partial,
-                EXISTS(SELECT 1 FROM payment_proofs pp WHERE pp.bill_id=b.id AND pp.status='pending') AS has_pending_payment_proof,
+                ${RoomPay.pendingProofSql("b")} AS has_pending_payment_proof,
                 EXISTS(
                     SELECT 1 FROM payment_proofs pp_all
                     WHERE pp_all.tenant_id=b.tenant_id AND pp_all.status='pending'
@@ -126,7 +154,7 @@ const buildPaymentAllocationPreview = async (connection, tenantId, {
     } else if (scope === 'outstanding') {
         rows = await getTenantOutstandingRows(connection, tenantId, { lock });
     } else {
-        throw new Error("Invalid payment scope. Use 'bill' or 'outstanding'.");
+        throw new Error("Invalid payment scope. Use 'bill', 'outstanding' or 'room'.");
     }
 
     if (!rows.length) throw new Error("No outstanding bill was found.");
@@ -171,7 +199,7 @@ const buildPaymentAllocationPreview = async (connection, tenantId, {
             WHERE tenant_id=? AND status='pending'
             LIMIT 1
         `, [tenantId]);
-        if (pending.length) {
+        if (pending.length || rows.some(r => Number(r.has_pending_payment_proof))) {
             throw new Error("A payment proof is already awaiting admin verification. Please wait before submitting another payment.");
         }
     }
@@ -229,6 +257,7 @@ const getBillDetails = async (req, res) => {
     try {
         const tenantId = req.tenant.id;
 
+        await ensureRoomBillingSchema();
         connection = await db.getConnection();
 
         // Get current bill for tenant
@@ -279,7 +308,7 @@ const getBillDetails = async (req, res) => {
                 b.payment_upi_id,
                 b.payment_details_source,
                 EXISTS(SELECT 1 FROM bill_payments bp WHERE bp.bill_id=b.id AND bp.is_partial=1) AS has_verified_partial,
-                EXISTS(SELECT 1 FROM payment_proofs pp WHERE pp.bill_id=b.id AND pp.status='pending') AS has_pending_payment_proof
+                ${RoomPay.pendingProofSql("b")} AS has_pending_payment_proof
             FROM bills b
             INNER JOIN tenants t ON b.tenant_id = t.id
             LEFT JOIN tenant_details td ON t.id = td.tenant_id
@@ -315,6 +344,8 @@ const getBillDetails = async (req, res) => {
         const totalOutstanding = outstandingBills.reduce(
             (sum, item) => sum + Math.max(Number(item.due_amount || 0), 0), 0
         );
+
+        const roomPayments = await RoomPay.listRoomOptions(connection, tenantId);
 
         connection.release();
         connectionReleased = true;
@@ -383,7 +414,8 @@ const getBillDetails = async (req, res) => {
                     room_id: item.room_id || null,
                     room_number: item.room_number || null
                 })),
-                total_outstanding: totalOutstanding
+                total_outstanding: totalOutstanding,
+                room_payments: roomPayments
             },
             tenant: {
                 full_name: bill.tenant_name,
@@ -493,6 +525,10 @@ const generatePaymentQR = async (req, res) => {
                     qr_code_public_id: qrCodePublicId,
                     qr_code_resource_type: qrCodeResourceType,
                     qr_payload: qrPayload,
+                    // Deep link for the app's "Pay with a UPI app" button.
+                    upi_link: anchor.payment_upi_id
+                        ? `upi://pay?pa=${encodeURIComponent(anchor.payment_upi_id)}&pn=${encodeURIComponent(anchor.payment_account_holder_name || 'Livinkey')}&am=${paymentAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Livinkey rent bill')}`
+                        : null,
                     payment_scope: scope,
                     target_bill_id: preview.target_bill_id,
                     total_outstanding: preview.total_outstanding,
@@ -548,14 +584,14 @@ const submitPaymentProof = async (req, res) => {
         if (!file) {
             return res.status(400).json({ success:false, message:"Payment screenshot is required." });
         }
-        if (!['bill', 'outstanding'].includes(payment_scope)) {
+        if (!['bill', 'outstanding', 'room'].includes(payment_scope)) {
             return res.status(400).json({ success:false, message:"Invalid payment scope." });
         }
 
         connection = await db.getConnection();
         await connection.beginTransaction();
 
-        const targetBillId = payment_scope === 'bill'
+        const targetBillId = payment_scope !== 'outstanding'
             ? Number(bill_id)
             : (payment_target_bill_id ? Number(payment_target_bill_id) : null);
 
@@ -568,7 +604,7 @@ const submitPaymentProof = async (req, res) => {
 
         // The proof row keeps an anchor bill for legacy joins/listing. For an
         // outstanding payment this is the oldest bill that receives money.
-        const anchorBillId = preview.allocations[0].bill_id;
+        const anchorBillId = payment_scope === 'room' ? targetBillId : preview.allocations[0].bill_id;
 
         const [duplicateTx] = await connection.execute(
             `SELECT id FROM payment_proofs WHERE tenant_id=? AND transaction_id=? LIMIT 1`,
@@ -594,7 +630,7 @@ const submitPaymentProof = async (req, res) => {
         );
         const tenantName = tenantRows[0]?.full_name || 'Tenant';
 
-        const dueBefore = preview.scope === 'outstanding'
+        const dueBefore = preview.scope !== 'bill'
             ? preview.total_outstanding
             : preview.allocations[0].due_before;
         const isPartial = amount < dueBefore - 0.005;
@@ -690,6 +726,11 @@ const getPaymentHistory = async (req, res) => {
             SELECT 
                 bp.*,
                 'online' AS _type,
+                'verified' AS status,
+                (SELECT pt.full_name FROM payment_allocations pax
+                   INNER JOIN payment_proofs ppr ON ppr.id = pax.payment_proof_id
+                   INNER JOIN tenants pt ON pt.id = ppr.tenant_id
+                  WHERE pax.bill_payment_id = bp.id LIMIT 1) AS paid_by_name,
                 b.total_amount as bill_total,
                     b.billing_month,
                     b.period_from,
@@ -710,11 +751,11 @@ const getPaymentHistory = async (req, res) => {
                   SELECT 1
                   FROM payment_allocations pa
                   INNER JOIN payment_proofs pp ON pp.id = pa.payment_proof_id
-                  WHERE pa.bill_payment_id = bp.id
+                  WHERE pa.bill_payment_id = bp.id AND pp.tenant_id = ?
               )
             ORDER BY bp.created_at DESC
             `,
-            [tenantId, tenantId]
+            [tenantId, tenantId, tenantId]
         );
 
         // Get cash payments (join with bills to filter by tenant)

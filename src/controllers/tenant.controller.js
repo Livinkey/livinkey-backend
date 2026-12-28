@@ -109,6 +109,8 @@ const createTenant = async (req, res) => {
             tenantData.efrro_till = efrro_till || null;
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
+            tenantData.security_deposit = req.body.security_deposit;
+            tenantData.rent_collected_amount = req.body.rent_collected_amount;
             tenantData.payment_date = parseInt(payment_date);
             tenantData.rent_collected = rentCollected;
             tenantData.paid_from = rentCollected ? paid_from : null;
@@ -376,6 +378,8 @@ const updateTenant = async (req, res) => {
             tenantData.keep_efrro = residency === 'international' && String(req.body.efrro_locked) === '1';
             tenantData.rent = parseFloat(rent);
             tenantData.security_fee = parseFloat(security_fee);
+            tenantData.security_deposit = req.body.security_deposit;
+            tenantData.rent_collected_amount = req.body.rent_collected_amount;
             tenantData.payment_date = parseInt(payment_date);
             tenantData.arrival_date = arrival_date;
             tenantData.period_of_stay = parseInt(period_of_stay, 10);
@@ -756,7 +760,7 @@ const getTenantFullDetails = async (req, res) => {
                     t.is_blocked, t.block_reason, t.blocked_at, t.blocked_by,
                     ab.name AS blocked_by_name, ac.name AS created_by_name,
                     td.pg_id, td.room_id, td.residency, td.aadhaar_id, td.father_aadhaar_id, td.c_form_number,
-                    td.efrro_from, td.efrro_till, td.rent, td.security_fee, td.payment_date, td.paid_from, td.paid_till,
+                    td.efrro_from, td.efrro_till, td.rent, td.security_fee, td.security_deposit, td.payment_date, td.paid_from, td.paid_till,
                     td.arrival_date, td.period_of_stay, td.has_vehicle, td.vehicle_number,
                     p.name AS pg_name, r.room_number, r.capacity, r.rent AS room_list_rent
              FROM tenants t
