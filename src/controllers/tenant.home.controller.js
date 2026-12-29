@@ -330,14 +330,8 @@ const getTenantHomeData = async (req, res) => {
                     ? 'Overdue by 1 day'
                     : `Overdue by ${dueDays} days`;
 
-                // Prefer real outstanding bill balance; fall back to period estimate
-                const outstandingAmt = Number(outstanding.total_amount || 0);
-                if (outstandingAmt > 0) {
-                    amountOwed = outstandingAmt;
-                } else if (monthlyRent > 0) {
-                    const overdueMonths = calendarMonthsBetween(paidTill, today);
-                    amountOwed = overdueMonths * monthlyRent;
-                }
+                // Only real bills count as money owed (no estimate from the room rent)
+                amountOwed = Number(outstanding.total_amount || 0);
 
                 // Next payment is effectively due now (or next scheduled day if still ahead)
                 if (tenant.payment_date) {
