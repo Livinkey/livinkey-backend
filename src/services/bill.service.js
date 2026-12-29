@@ -111,6 +111,7 @@ const getTenantPaymentStatus = async (tenantId) => {
             valid_until
         FROM bills 
         WHERE tenant_id = ? 
+          AND deleted_at IS NULL
         ORDER BY created_at DESC 
         LIMIT 1
         `,
@@ -1563,10 +1564,7 @@ const checkAndSendPaymentReminders = async () => {
                 td.rent,
                 td.paid_from,
                 td.payment_date,
-                b.status as bill_status,
-                b.total_amount,
-                b.paid_amount,
-                b.valid_until,
+                b.amount_due,
                 -- Calculate days until next payment date
                 CASE 
                     WHEN td.payment_date >= DAY(CURDATE()) THEN td.payment_date - DAY(CURDATE())
@@ -1574,13 +1572,19 @@ const checkAndSendPaymentReminders = async () => {
                 END as days_until_due
             FROM tenants t
             INNER JOIN tenant_details td ON t.id = td.tenant_id
-            LEFT JOIN bills b ON t.id = b.tenant_id AND b.status != 'paid'
+            -- One row per tenant: the balance of all open bills. Deleted bills never count.
+            INNER JOIN (
+                SELECT tenant_id, SUM(GREATEST(total_amount + COALESCE(fine_amount, 0) - COALESCE(paid_amount, 0), 0)) AS amount_due
+                FROM bills
+                WHERE deleted_at IS NULL AND status != 'paid'
+                GROUP BY tenant_id
+                HAVING amount_due > 0
+            ) b ON b.tenant_id = t.id
             WHERE 
                 t.role = 'tenant'
                 AND t.is_active = 1
                 AND td.paid_from IS NOT NULL
                 AND td.rent > 0
-                AND b.id IS NOT NULL
                 AND CASE 
                     WHEN td.payment_date >= DAY(CURDATE()) THEN td.payment_date - DAY(CURDATE())
                     ELSE td.payment_date + DAY(LAST_DAY(CURDATE())) - DAY(CURDATE())
@@ -1589,21 +1593,19 @@ const checkAndSendPaymentReminders = async () => {
         );
 
         let sent = 0;
-        const messaged = new Set(); // a tenant with several unpaid bills still gets ONE reminder message
         for (const tenant of tenants) {
             try {
                 await NotificationEventManager.onTenantPaymentReminder(tenant, tenant.days_until_due);
                 sent++;
                 // WhatsApp -> SMS -> e-mail
-                if (!messaged.has(tenant.id)) try {
-                    messaged.add(tenant.id);
-                    const due = Math.max((parseFloat(tenant.total_amount) || 0) - (parseFloat(tenant.paid_amount) || 0), 0);
+                try {
+                    const due = parseFloat(tenant.amount_due) || 0;
                     const days = Number(tenant.days_until_due);
                     const when = days <= 0 ? "today" : `in ${days} day${days === 1 ? "" : "s"}`;
                     await messagingService.sendMessage({
                         userId: tenant.id, userType: "tenant", name: tenant.full_name,
                         type: "reminder", title: "Payment reminder",
-                        body: `Your next payment is due ${when}.${due > 0 ? ` Amount due: ${require("./messaging.templates").inr(due)}.` : ""}\nOpen your bill to pay securely.`,
+                        body: `Your next payment is due ${when}. Amount due: ${require("./messaging.templates").inr(due)}.\nOpen your bill to pay securely.`,
                         link: { target: "payments", params: { title: "Payment reminder", subtitle: "Open your bill and pay securely" } },
                         dedupKey: `pay-reminder:${tenant.id}:${new Date().toISOString().slice(0, 10)}`, dedupWindowSec: 20 * 3600,
                     });
