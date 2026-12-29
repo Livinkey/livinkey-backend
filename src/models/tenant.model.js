@@ -159,6 +159,33 @@ const findPhoneInAnyCountry = async (phone, excludeId = null) => {
     return rows[0] || null;
 };
 
+// One query for all listed tenants' bills (was 4 correlated subqueries per tenant).
+const attachLatestBills = async (rows) => {
+    if (!rows.length) return;
+    const ids = rows.map(r => r.id);
+    const [bills] = await db.query(`
+        SELECT x.tenant_id, b.status, b.total_amount, b.paid_amount, b.fine_amount
+        FROM (
+            SELECT tenant_id, id AS bill_id FROM bills WHERE tenant_id IN (?)
+            UNION
+            SELECT m.tenant_id, g.bill_id FROM bill_group_members m
+            INNER JOIN bill_groups g ON g.id = m.bill_group_id WHERE m.tenant_id IN (?)
+        ) x
+        INNER JOIN bills b ON b.id = x.bill_id AND b.deleted_at IS NULL
+        LEFT JOIN tenant_details td ON td.tenant_id = x.tenant_id
+        ORDER BY CASE WHEN b.period_from = td.paid_from AND b.period_till = td.paid_till THEN 0 ELSE 1 END,
+                 b.created_at DESC, b.id DESC`, [ids, ids]);
+    const first = new Map();
+    for (const b of bills) if (!first.has(b.tenant_id)) first.set(b.tenant_id, b);
+    for (const r of rows) {
+        const b = first.get(r.id) || {};
+        r.bill_status = b.status ?? 'unpaid';
+        r.bill_total_amount = b.total_amount ?? '0.00';
+        r.bill_paid_amount = b.paid_amount ?? '0.00';
+        r.bill_fine_amount = b.fine_amount ?? '0.00';
+    }
+};
+
 const findAll = async (search = null, role = null, gender = null, bill_status = null, pg_id = null) => {
     let query = `
         SELECT 
@@ -200,64 +227,7 @@ const findAll = async (search = null, role = null, gender = null, bill_status = 
             td.period_of_stay,
             td.document_url,
             p.name as pg_name,
-            r.room_number,
-            -- Use bills table as source of truth for payment status
-            COALESCE(
-                (SELECT b2.status 
-                 FROM bills b2
-                 WHERE b2.deleted_at IS NULL
-                   AND (b2.tenant_id = t.id OR EXISTS (
-                       SELECT 1
-                       FROM bill_group_members bgm2
-                       INNER JOIN bill_groups bg2 ON bg2.id = bgm2.bill_group_id
-                       WHERE bg2.bill_id = b2.id AND bgm2.tenant_id = t.id
-                   ))
-                 ORDER BY CASE WHEN b2.period_from = td.paid_from AND b2.period_till = td.paid_till THEN 0 ELSE 1 END, b2.created_at DESC, b2.id DESC 
-                 LIMIT 1),
-                'unpaid'
-            ) as bill_status,
-            COALESCE(
-                (SELECT b2.total_amount 
-                 FROM bills b2
-                 WHERE b2.deleted_at IS NULL
-                   AND (b2.tenant_id = t.id OR EXISTS (
-                       SELECT 1
-                       FROM bill_group_members bgm2
-                       INNER JOIN bill_groups bg2 ON bg2.id = bgm2.bill_group_id
-                       WHERE bg2.bill_id = b2.id AND bgm2.tenant_id = t.id
-                   ))
-                 ORDER BY CASE WHEN b2.period_from = td.paid_from AND b2.period_till = td.paid_till THEN 0 ELSE 1 END, b2.created_at DESC, b2.id DESC 
-                 LIMIT 1),
-                0
-            ) as bill_total_amount,
-            COALESCE(
-                (SELECT b2.paid_amount 
-                 FROM bills b2
-                 WHERE b2.deleted_at IS NULL
-                   AND (b2.tenant_id = t.id OR EXISTS (
-                       SELECT 1
-                       FROM bill_group_members bgm2
-                       INNER JOIN bill_groups bg2 ON bg2.id = bgm2.bill_group_id
-                       WHERE bg2.bill_id = b2.id AND bgm2.tenant_id = t.id
-                   ))
-                 ORDER BY CASE WHEN b2.period_from = td.paid_from AND b2.period_till = td.paid_till THEN 0 ELSE 1 END, b2.created_at DESC, b2.id DESC 
-                 LIMIT 1),
-                0
-            ) as bill_paid_amount,
-            COALESCE(
-                (SELECT b2.fine_amount 
-                 FROM bills b2
-                 WHERE b2.deleted_at IS NULL
-                   AND (b2.tenant_id = t.id OR EXISTS (
-                       SELECT 1
-                       FROM bill_group_members bgm2
-                       INNER JOIN bill_groups bg2 ON bg2.id = bgm2.bill_group_id
-                       WHERE bg2.bill_id = b2.id AND bgm2.tenant_id = t.id
-                   ))
-                 ORDER BY CASE WHEN b2.period_from = td.paid_from AND b2.period_till = td.paid_till THEN 0 ELSE 1 END, b2.created_at DESC, b2.id DESC 
-                 LIMIT 1),
-                0
-            ) as bill_fine_amount
+            r.room_number
         FROM tenants t
         LEFT JOIN tenant_details td ON t.id = td.tenant_id
         LEFT JOIN pgs p ON td.pg_id = p.id
@@ -311,6 +281,7 @@ const findAll = async (search = null, role = null, gender = null, bill_status = 
     query += ` ORDER BY t.created_at DESC`;
 
     const [rows] = await db.execute(query, params);
+    await attachLatestBills(rows);
     return rows;
 };
 

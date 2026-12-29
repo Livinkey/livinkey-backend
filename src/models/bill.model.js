@@ -247,6 +247,29 @@ const getUnpaidTenants = async () => {
     return rows;
 };
 
+// Each tenant's outstanding totals in ONE query (was two scans of all bills for every listed bill).
+const attachOutstanding = async (rows) => {
+    if (!rows.length) return;
+    const ids = [...new Set(rows.map(r => r.tenant_id))];
+    const [sums] = await db.query(`
+        SELECT x.tenant_id,
+               SUM(GREATEST(b.total_amount + b.fine_amount - b.paid_amount, 0)) AS amount,
+               SUM(LEAST(COALESCE(b.fine_amount, 0), GREATEST(b.total_amount + b.fine_amount - b.paid_amount, 0))) AS fine
+        FROM (
+            SELECT tenant_id, id AS bill_id FROM bills WHERE tenant_id IN (?)
+            UNION
+            SELECT m.tenant_id, g.bill_id FROM bill_group_members m
+            INNER JOIN bill_groups g ON g.id = m.bill_group_id WHERE m.tenant_id IN (?)
+        ) x
+        INNER JOIN bills b ON b.id = x.bill_id AND b.deleted_at IS NULL AND b.status <> 'paid'
+        GROUP BY x.tenant_id`, [ids, ids]);
+    const by = new Map(sums.map(s => [s.tenant_id, s]));
+    for (const r of rows) {
+        r.tenant_outstanding_amount = by.get(r.tenant_id)?.amount ?? '0.00';
+        r.tenant_outstanding_fine = by.get(r.tenant_id)?.fine ?? '0.00';
+    }
+};
+
 const getBills = async (filters = {}) => {
     let query = `
         SELECT 
@@ -299,33 +322,6 @@ const getBills = async (filters = {}) => {
                 ELSE 'none'
             END as qr_status,
             GREATEST((b.total_amount + b.fine_amount - b.paid_amount), 0) as due_amount,
-            COALESCE((
-                SELECT SUM(GREATEST(ob.total_amount + ob.fine_amount - ob.paid_amount, 0))
-                FROM bills ob
-                WHERE ob.deleted_at IS NULL
-                  AND ob.status <> 'paid'
-                  AND (
-                    ob.tenant_id=t.id OR EXISTS (
-                      SELECT 1 FROM bill_group_members obgm
-                      INNER JOIN bill_groups obg ON obg.id=obgm.bill_group_id
-                      WHERE obg.bill_id=ob.id AND obgm.tenant_id=t.id
-                    )
-                  )
-            ), 0) AS tenant_outstanding_amount,
-            COALESCE((
-                /* Fine still unpaid: payments count against charges first. */
-                SELECT SUM(LEAST(COALESCE(ob.fine_amount, 0), GREATEST(ob.total_amount + ob.fine_amount - ob.paid_amount, 0)))
-                FROM bills ob
-                WHERE ob.deleted_at IS NULL
-                  AND ob.status <> 'paid'
-                  AND (
-                    ob.tenant_id=t.id OR EXISTS (
-                      SELECT 1 FROM bill_group_members obgm
-                      INNER JOIN bill_groups obg ON obg.id=obgm.bill_group_id
-                      WHERE obg.bill_id=ob.id AND obgm.tenant_id=t.id
-                    )
-                  )
-            ), 0) AS tenant_outstanding_fine,
         CASE WHEN b.bill_group_id IS NULL THEN 0 ELSE 1 END AS is_group_bill,
         (SELECT COUNT(*) FROM bill_group_members bgm INNER JOIN bill_groups bg ON bg.id=bgm.bill_group_id WHERE bg.bill_id=b.id) AS group_member_count
         FROM bills b
@@ -374,6 +370,7 @@ const getBills = async (filters = {}) => {
     query += ` ORDER BY b.created_at DESC`;
 
     const [rows] = await db.execute(query, params);
+    await attachOutstanding(rows);
     return rows;
 };
 

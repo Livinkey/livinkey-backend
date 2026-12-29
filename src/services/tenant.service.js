@@ -274,14 +274,15 @@ const createTenant = async (tenantData, files = {}) => {
 
 const getAllTenants = async (search = null, role = null, gender = null, bill_status = null, pg_id = null) => {
     const tenants = await TenantModel.findAll(search, role, gender, bill_status, pg_id);
-    return Promise.all(tenants.map(async tenant => {
-        if (tenant.role !== 'tenant') return { ...tenant, agreement_status: 'not_required' };
-        try {
-            const agreement = await agreementService.getTenantAgreement(tenant.id);
-            return { ...tenant, agreement_status: !agreement || !agreement.enabled ? 'not_required' : (agreement.accepted ? 'accepted' : 'pending') };
-        } catch (_) {
-            return { ...tenant, agreement_status: 'pending' };
-        }
+    let statuses = null;
+    try {
+        statuses = await agreementService.getAgreementStatuses(tenants.filter(t => t.role === 'tenant').map(t => t.id));
+    } catch (error) {
+        console.error('Agreement status lookup failed:', error.message);
+    }
+    return tenants.map(t => ({
+        ...t,
+        agreement_status: t.role !== 'tenant' ? 'not_required' : (statuses ? statuses.get(t.id) || 'not_required' : 'pending')
     }));
 };
 

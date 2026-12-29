@@ -88,6 +88,31 @@ const getTenantAgreement = async (tenantId) => {
   return { ...agreement, accepted: accepted.length > 0, accepted_at: accepted[0]?.accepted_at || null, pg_id: rows[0].pg_id };
 };
 
+// Agreement status for many tenants in two queries (same rules as getTenantAgreement).
+const getAgreementStatuses = async (ids) => {
+  const out = new Map();
+  if (!ids.length) return out;
+  const [rows] = await db.query(`
+    SELECT t.id, t.full_name, t.nationality, t.gender, t.phone, t.country_code, t.parent_phone, td.aadhaar_id, td.c_form_number, td.pg_id, td.room_id, td.residency, td.period_of_stay,
+           td.arrival_date, td.rent, td.security_fee, td.payment_date,
+           p.name AS pg_name, p.tenant_agreement_enabled, p.tenant_agreement_text,
+           r.room_number
+    FROM tenants t
+    LEFT JOIN tenant_details td ON td.tenant_id = t.id
+    LEFT JOIN pgs p ON p.id = td.pg_id
+    LEFT JOIN rooms r ON r.id = td.room_id
+    WHERE t.id IN (?) AND t.role = 'tenant' AND t.is_active = 1`, [ids]);
+  const [acc] = await db.query('SELECT tenant_id, agreement_hash FROM tenant_agreement_acceptances WHERE tenant_id IN (?)', [ids]);
+  const accepted = new Set(acc.map(a => `${a.tenant_id}|${a.agreement_hash}`));
+  for (const row of rows) {
+    try {
+      const g = buildAgreement(row);
+      out.set(row.id, !g.enabled ? 'not_required' : (accepted.has(`${row.id}|${g.hash}`) ? 'accepted' : 'pending'));
+    } catch (_) { out.set(row.id, 'pending'); }
+  }
+  return out;
+};
+
 const acceptTenantAgreement = async (tenantId, ipAddress, userAgent) => {
   const agreement = await getTenantAgreement(tenantId);
   if (!agreement) throw new Error('Tenant agreement not found.');
@@ -100,4 +125,4 @@ const acceptTenantAgreement = async (tenantId, ipAddress, userAgent) => {
   return { ...agreement, accepted: true };
 };
 
-module.exports = { DEFAULT_TEMPLATE, AGREEMENT_TERMS, buildAgreement, getTenantAgreement, acceptTenantAgreement };
+module.exports = { DEFAULT_TEMPLATE, AGREEMENT_TERMS, buildAgreement, getTenantAgreement, getAgreementStatuses, acceptTenantAgreement };
