@@ -9,6 +9,8 @@ const tenantNotificationService = require("./tenant.notification.service");
 const crypto = require("crypto");
 const ensureRoomBillingSchema = require("../config/room.billing.schema");
 const RoomTerms = require("./room.terms.service");
+const RentCoverage = require("./rent.coverage.service");
+const MeterHistory = require("./meter.history.service");
 
 /**
  * Deliver a message to a tenant: WhatsApp first, then SMS (if configured), and the dedicated
@@ -252,13 +254,14 @@ const createBill = async (billData, files = {}, internal = {}) => {
 
         // RENT RULE: rent belongs to the ROOM. One shared bill charges it once;
         // separate bills each charge an equal share of it.
-        const roomRent = Number(assignmentRows[0].room_rent);
-        if (!Number.isFinite(roomRent) || roomRent <= 0) {
-            throw new Error(`Room ${assignmentRows[0].room_number} has no rent set. Set the room rent before creating a bill.`);
-        }
         if (internal.rentAmount !== undefined) {
             billData.rent_amount = internal.rentAmount;
         } else {
+            // 0 is a valid room rent; only a room with no rent saved at all is refused.
+            const roomRent = assignmentRows[0].room_rent === null ? NaN : Number(assignmentRows[0].room_rent);
+            if (!Number.isFinite(roomRent) || roomRent < 0) {
+                throw new Error(`Room ${assignmentRows[0].room_number} has no rent set. Set the room rent before creating a bill.`);
+            }
             const count = await RoomTerms.occupantCount(connection, billData.room_id);
             billData.rent_amount = RoomTerms.shareOf(roomRent, count);
         }
@@ -481,6 +484,10 @@ const createBill = async (billData, files = {}, internal = {}) => {
         if (internal.splitGroupId) {
             await connection.execute(`UPDATE bills SET split_group_id = ? WHERE id = ?`, [internal.splitGroupId, billId]);
         }
+        if (internal.rentIncluded === false || internal.rentNote) {
+            await connection.execute(`UPDATE bills SET rent_included = ?, rent_note = ? WHERE id = ?`,
+                [internal.rentIncluded === false ? 0 : 1, internal.rentNote || null, billId]);
+        }
 
         await BillModel.insertBillAudit(connection, {
             bill_id: billId,
@@ -559,6 +566,23 @@ const createBill = async (billData, files = {}, internal = {}) => {
     } finally {
         connection.release();
     }
+};
+
+// ============ RENT STATUS FOR THE BILL FORM ============
+const getRoomRentStatus = async (roomId, billingMonth) => {
+    if (!Number.isInteger(roomId) || roomId <= 0) throw new Error("Choose a room.");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(billingMonth)) throw new Error("Choose a billing month.");
+    await ensureRoomBillingSchema();
+    const [occupants] = await db.query(
+        `SELECT td.tenant_id FROM tenant_details td INNER JOIN tenants t ON t.id = td.tenant_id
+          WHERE td.room_id = ? AND t.role = 'tenant' AND t.is_active = 1`, [roomId]);
+    const status = await RentCoverage.rentStatusForMany(db, occupants.map(o => o.tenant_id), billingMonth);
+    return [...status].map(([tenant_id, s]) => ({ tenant_id, ...s, note: s.state === "due" ? null : RentCoverage.exclusionNote(s) }));
+};
+
+const billHasRent = async (billId) => {
+    await ensureRoomBillingSchema();
+    return (await RentCoverage.rentTenantIds(db, billId)).length > 0;
 };
 
 // ============ GET UNPAID TENANTS ============
@@ -848,6 +872,7 @@ const requestCashPaymentOTP = async (billId, paymentData) => {
 
 // ============ VERIFY CASH PAYMENT ============
 const verifyCashPayment = async (billId, otp, paymentData) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
 
     try {
@@ -885,13 +910,21 @@ const verifyCashPayment = async (billId, otp, paymentData) => {
             throw new Error("A partial payment must be at least 50% of the current amount due.");
         }
 
-        // Store paid_from and paid_till from admin input
+        const rentTenants = await RentCoverage.rentTenantIds(connection, billId);
+        const rentDates = rentTenants.length
+            ? { paid_from: paymentData.paid_from, paid_till: paymentData.paid_till }
+            : { paid_from: null, paid_till: null };
+        if (rentTenants.length && (!rentDates.paid_from || !rentDates.paid_till)) {
+            throw new Error("Paid from and paid till dates are required");
+        }
+
+        // The cash record needs a period; for a bill without rent it is simply the bill's own month.
         const cashPaymentId = await BillModel.createCashPayment(connection, {
             bill_id: billId,
             tenant_id: bill.tenant_id,
             amount,
-            paid_from: paymentData.paid_from,
-            paid_till: paymentData.paid_till,
+            paid_from: rentDates.paid_from || bill.period_from,
+            paid_till: rentDates.paid_till || bill.period_till,
             verified_by: paymentData.verified_by,
             otp: otp,
             notes: paymentData.notes || null
@@ -905,8 +938,8 @@ const verifyCashPayment = async (billId, otp, paymentData) => {
             payment_method: 'cash',
             transaction_id: `CASH-${cashPaymentId}`,
             is_partial: cashIsPartial ? 1 : 0,
-            paid_from: paymentData.paid_from,
-            paid_till: paymentData.paid_till
+            paid_from: rentDates.paid_from,
+            paid_till: rentDates.paid_till
         });
 
         const newPaidAmount = parseFloat(bill.paid_amount || 0) + amount;
@@ -922,12 +955,9 @@ const verifyCashPayment = async (billId, otp, paymentData) => {
         await BillModel.clearCashPaymentOTP(connection, billId);
 
         // ✅ FIXED: Update tenant_details with admin-provided paid_till
-        await updateTenantPaymentDates(
-            connection, 
-            bill.tenant_id, 
-            paymentData.paid_from, 
-            paymentData.paid_till
-        );
+        for (const tenantId of rentTenants) {
+            await updateTenantPaymentDates(connection, tenantId, rentDates.paid_from, rentDates.paid_till);
+        }
 
         const updatedBill = await BillModel.getBillById(billId);
         
@@ -1271,6 +1301,7 @@ const processDelayedPayments = async () => {
 
 // ============ ADD PAYMENT (Admin records payment) ============
 const addPayment = async (billId, paymentData) => {
+    await ensureRoomBillingSchema();
     const connection = await db.getConnection();
 
     try {
@@ -1314,7 +1345,9 @@ const addPayment = async (billId, paymentData) => {
             if (duplicateTx.length) throw new Error("This transaction has already been recorded.");
         }
 
-        // Store paid_from and paid_till
+        // Paid from / till describe RENT, so they are stored only for a bill that carries rent.
+        const rentTenants = await RentCoverage.rentTenantIds(connection, billId);
+        if (!rentTenants.length) { paymentData.paid_from = null; paymentData.paid_till = null; }
 
         await BillModel.createBillPayment(connection, {
             bill_id: billId,
@@ -1340,27 +1373,10 @@ const addPayment = async (billId, paymentData) => {
 
         await BillModel.updateBillStatus(connection, billId, newStatus, amount);
 
-        // ✅ FIXED: Update tenant_details with admin-provided dates
+        // A full/group bill is shared: keep the dates of every tenant whose rent is on it in step.
         if (paymentData.paid_from && paymentData.paid_till) {
-            // A full/group bill is shared by every occupant. Keep each tenant's
-            // payment dates synchronized when the shared bill is settled.
-            const [groupTenants] = await connection.execute(`
-                SELECT bgm.tenant_id
-                FROM bill_group_members bgm
-                INNER JOIN bill_groups bg ON bg.id=bgm.bill_group_id
-                WHERE bg.bill_id=?
-            `, [billId]);
-            const tenantIdsToUpdate = groupTenants.length
-                ? groupTenants.map(r => Number(r.tenant_id))
-                : [Number(bill.tenant_id)];
-
-            for (const tenantId of tenantIdsToUpdate) {
-                await updateTenantPaymentDates(
-                    connection,
-                    tenantId,
-                    paymentData.paid_from,
-                    paymentData.paid_till
-                );
+            for (const tenantId of rentTenants) {
+                await updateTenantPaymentDates(connection, tenantId, paymentData.paid_from, paymentData.paid_till);
             }
         }
 
@@ -1675,6 +1691,15 @@ const updateBill = async (billId, billData, files = {}) => {
             total_amount: totalAmount
         });
 
+        if (billData.rent_amount !== undefined && Math.abs(rent - parseFloat(existing.rent_amount || 0)) > 0.004) {
+            const included = rent > 0 ? 1 : 0;
+            await connection.execute(`UPDATE bills SET rent_included = ?, rent_note = ? WHERE id = ?`,
+                [included, included ? null : "Rent is not included in this bill", billId]);
+            await connection.execute(
+                `UPDATE bill_group_members m INNER JOIN bill_groups g ON g.id = m.bill_group_id
+                    SET m.rent_included = ? WHERE g.bill_id = ?`, [included, billId]);
+        }
+
         // Keep the meter-readings history ledger in step with the edited electricity amount.
         if (Math.abs(electricity - parseFloat(existing.electricity_amount || 0)) > 0.004) {
             await connection.execute(`UPDATE electricity_meter_readings SET amount = ? WHERE bill_id = ?`, [r2(electricity), billId]).catch(() => {});
@@ -1821,6 +1846,16 @@ const updateBill = async (billId, billData, files = {}) => {
             } catch (qrErr) {
                 console.error("Failed to regenerate QR after bill update:", qrErr);
             }
+        }
+
+        if (files.meterImage && files.meterImage.length) {
+            // Replaced photos can push older ones out of the latest readings.
+            const ids = [existing.tenant_id];
+            if (existing.bill_group_id) {
+                const [members] = await db.query(`SELECT tenant_id FROM bill_group_members WHERE bill_group_id = ?`, [existing.bill_group_id]);
+                ids.push(...members.map(m => m.tenant_id));
+            }
+            MeterHistory.pruneImages(ids);
         }
 
         return await BillModel.getBillById(billId);
@@ -1990,10 +2025,8 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         const mode = requestedMode === 'group' && occupantCount > 1 ? 'group' : 'individual';
         // RENT RULE: the rent is the ROOM's rent, never a sum of per-tenant values.
         // Full bill: charged once. Split bill: divided equally between the occupants.
-        const roomTotalRent = RoomTerms.money(members[0].room_rent);
-        if (!(roomTotalRent > 0)) {
-            throw new Error(`Room ${members[0].room_number} has no rent set. Set the room rent (tenant form or PG Management) before creating a bill.`);
-        }
+        const hasRoomRent = members[0].room_rent !== null && Number(members[0].room_rent) >= 0;
+        const roomTotalRent = hasRoomRent ? RoomTerms.money(members[0].room_rent) : 0;
 
         const electricity = Number(billData.electricity_amount || 0);
         const maintenance = Number(billData.maintenance_amount || 0);
@@ -2005,7 +2038,32 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         // Split mode divides everything equally. Paise are allocated so the
         // tenant bills always add back to the exact room bill.
         const allocateEvenly = (value) => RoomTerms.splitEvenly(value, occupantCount);
-        const rentAllocations = allocateEvenly(roomTotalRent);
+        // WHO PAYS RENT ON THIS BILL: tenants who already paid (or were already billed) for the month are
+        // left out automatically; the admin can change that per tenant in the bill form.
+        const month = /^\d{4}-\d{2}$/.test(String(billData.billing_month || "").trim())
+            ? String(billData.billing_month).trim()
+            : new Date().toISOString().slice(0, 7);
+        const rentStatus = await RentCoverage.rentStatusForMany(connection, allOccupants.map(t => t.tenant_id), month);
+        const listOf = (v) => new Set((v || []).map(Number));
+        const chosen = Array.isArray(billData.rent_excluded_tenant_ids);
+        const excluded = chosen
+            ? listOf(billData.rent_excluded_tenant_ids)
+            : new Set(allOccupants.map(t => Number(t.tenant_id)).filter(id => rentStatus.get(id).state !== 'due'));
+        const overridden = listOf(billData.rent_override_tenant_ids);
+        if (chosen) {
+            const surprise = allOccupants.find(t => rentStatus.get(Number(t.tenant_id)).state !== 'due'
+                && !excluded.has(Number(t.tenant_id)) && !overridden.has(Number(t.tenant_id)));
+            if (surprise) {
+                const s = rentStatus.get(Number(surprise.tenant_id));
+                throw new Error(`${surprise.full_name}: ${RentCoverage.exclusionNote(s)}. Untick rent for this tenant, or confirm that you want to charge it again.`);
+            }
+        }
+        const rentIn = allOccupants.map(t => !excluded.has(Number(t.tenant_id)));
+        if (!hasRoomRent && rentIn.some(Boolean)) {
+            throw new Error(`Room ${members[0].room_number} has no rent set. Set the room rent (tenant form or PG Management) before creating a bill.`);
+        }
+        const rentAllocations = allocateEvenly(roomTotalRent).map((v, i) => (rentIn[i] ? v : 0));
+        const extras = RoomTerms.money(electricity + maintenance + other);
         const electricityAllocations = allocateEvenly(electricity);
         const maintenanceAllocations = allocateEvenly(maintenance);
         const otherAllocations = allocateEvenly(other);
@@ -2021,16 +2079,25 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         await connection.commit();
 
         if (mode === 'group') {
+            const groupRent = RoomTerms.money(rentAllocations.reduce((sum, v) => sum + v, 0));
+            if (!(groupRent + extras > 0)) {
+                throw new Error("There is nothing to bill: rent is left out and no other charge was entered.");
+            }
+            const withoutRent = allOccupants.filter((_, i) => !rentIn[i]);
+            const groupRentNote = !withoutRent.length ? null
+                : (withoutRent.length === allOccupants.length && allOccupants.length === 1)
+                    ? RentCoverage.exclusionNote(rentStatus.get(Number(withoutRent[0].tenant_id)))
+                    : `Rent not charged for ${withoutRent.map(t => t.full_name).join(', ')}`.slice(0, 250);
             const bill = await createBill({
                 ...createData,
                 tenant_id: Number(allOccupants[0].tenant_id),
-                rent_amount: roomTotalRent,
+                rent_amount: groupRent,
                 electricity_amount: electricity,
                 maintenance_amount: maintenance,
                 other_charges: other,
                 bill_mode: 'group',
                 skipEmail: true
-            }, files, { rentAmount: roomTotalRent });
+            }, files, { rentAmount: groupRent, rentIncluded: rentIn.some(Boolean), rentNote: groupRentNote });
 
             const groupConnection = await db.getConnection();
             try {
@@ -2041,10 +2108,10 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
                 );
                 const groupId = groupResult.insertId;
                 await groupConnection.execute(`UPDATE bills SET bill_group_id=? WHERE id=?`, [groupId, bill.id]);
-                for (const tenant of allOccupants) {
+                for (const [i, tenant] of allOccupants.entries()) {
                     await groupConnection.execute(
-                        `INSERT INTO bill_group_members (bill_group_id, tenant_id) VALUES (?, ?)`,
-                        [groupId, tenant.tenant_id]
+                        `INSERT INTO bill_group_members (bill_group_id, tenant_id, rent_included) VALUES (?, ?, ?)`,
+                        [groupId, tenant.tenant_id, rentIn[i] ? 1 : 0]
                     );
                 }
                 await groupConnection.commit();
@@ -2062,7 +2129,7 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
                                 dedupKey: `bill-created:${fullBill.id}`, dedupWindowSec: 600,
                                 richEmail: tenant.email ? () => sendBillEmail(
                                     tenant.email, tenant.full_name,
-                                    { ...fullBill, tenant_name: tenant.full_name, tenant_email: tenant.email },
+                                    { ...fullBill, tenant_id: tenant.tenant_id, tenant_name: tenant.full_name, tenant_email: tenant.email },
                                     fullBill.payment_qr, fullBill.partial_payment_qr,
                                     fullBill.electricity_meter_image, fullBill.admin_qr, fullBill.electricity_meter_image_2
                                 ) : null,
@@ -2098,16 +2165,31 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         const results = [];
         for (let occupantIndex = 0; occupantIndex < allOccupants.length; occupantIndex++) {
             const tenant = allOccupants[occupantIndex];
+            const rentShare = rentAllocations[occupantIndex];
+            const ownTotal = RoomTerms.money(rentShare + electricityAllocations[occupantIndex]
+                + maintenanceAllocations[occupantIndex] + otherAllocations[occupantIndex]);
+            if (!(ownTotal > 0)) {
+                // Never send an empty bill (e.g. rent already paid and no other charges).
+                results.push({ tenant_id: tenant.tenant_id, success: false, skipped: true,
+                    message: rentIn[occupantIndex] ? "Nothing to bill" : RentCoverage.exclusionNote(rentStatus.get(Number(tenant.tenant_id))) });
+                continue;
+            }
+            const internal = {
+                rentAmount: rentShare,
+                splitGroupId,
+                rentIncluded: rentIn[occupantIndex],
+                rentNote: rentIn[occupantIndex] ? null : RentCoverage.exclusionNote(rentStatus.get(Number(tenant.tenant_id)))
+            };
             try {
                 const bill = await createBill({
                     ...createData,
                     tenant_id: Number(tenant.tenant_id),
-                    rent_amount: rentAllocations[occupantIndex],
+                    rent_amount: rentShare,
                     electricity_amount: electricityAllocations[occupantIndex],
                     maintenance_amount: maintenanceAllocations[occupantIndex],
                     other_charges: otherAllocations[occupantIndex],
                     bill_mode: 'individual'
-                }, files, { rentAmount: rentAllocations[occupantIndex], splitGroupId });
+                }, files, internal);
                 results.push({ tenant_id: tenant.tenant_id, success: true, bill });
             } catch (error) {
                 results.push({ tenant_id: tenant.tenant_id, success: false, message: error.message });
@@ -2115,12 +2197,19 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
         }
 
         const created = results.filter(r => r.success);
-        if (!created.length) throw new Error(results[0]?.message || "No bills could be created");
+        const skipped = results.filter(r => r.skipped);
+        if (!created.length) {
+            if (skipped.length === results.length) {
+                throw new Error("There is nothing to bill: rent is left out and no other charge was entered.");
+            }
+            throw new Error(results.find(r => !r.skipped)?.message || "No bills could be created");
+        }
         return {
             mode: 'individual',
             room_id: roomId,
             created_count: created.length,
-            failed_count: results.length - created.length,
+            failed_count: results.length - created.length - skipped.length,
+            skipped_count: skipped.length,
             billed_tenant_count: occupantCount,
             results
         };
@@ -2132,9 +2221,18 @@ const createBillsForTenants = async (tenantIds, billData, files = {}) => {
     }
 };
 
+/** Bills the tenants, then removes meter photos that have dropped out of their latest readings. */
+const createBillsAndTidyPhotos = async (tenantIds, billData, files = {}) => {
+    const result = await createBillsForTenants(tenantIds, billData, files);
+    MeterHistory.pruneImages((result.results || []).map(r => r.tenant_id)); // runs on its own; never throws
+    return result;
+};
+
 module.exports = {
     createBill,
-    createBillsForTenants,
+    createBillsForTenants: createBillsAndTidyPhotos,
+    getRoomRentStatus,
+    billHasRent,
     getUnpaidTenants,
     getBills,
     getBillById,

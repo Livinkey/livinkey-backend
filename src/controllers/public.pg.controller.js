@@ -1,5 +1,6 @@
 const PgOfferModel = require("../models/pg.offer.model");
 const db = require("../config/db");
+const ensurePgCitySchema = require("../config/pg.city.schema");
 
 // ------------------------------------------------------------------
 // Room counts shown to visitors / guests.
@@ -65,6 +66,7 @@ exports.getAllPGs = async (req, res) => {
         } = req.query;
 
         const connection = db; // pool: acquires + releases per query, can never leak
+        await ensurePgCitySchema();
 
         // ============================================================
         // FIXED: Use COALESCE with CASE statement instead of NULLIF
@@ -74,6 +76,7 @@ exports.getAllPGs = async (req, res) => {
                 p.id,
                 p.name,
                 p.location,
+                p.city,
                 p.rent,
                 p.security_fee,
                 p.number_of_floors,
@@ -153,9 +156,16 @@ exports.getAllPGs = async (req, res) => {
         const params = [];
 
         if (search) {
-            query += ` AND (p.name LIKE ? OR p.location LIKE ?)`;
+            query += ` AND (p.name LIKE ? OR p.location LIKE ? OR p.city LIKE ?)`;
             const searchPattern = `%${search}%`;
-            params.push(searchPattern, searchPattern);
+            params.push(searchPattern, searchPattern, searchPattern);
+        }
+
+        // ?city=Delhi  (omit, or "all", for every city)
+        const city = String(req.query.city || "").trim();
+        if (city && city.toLowerCase() !== "all") {
+            query += ` AND LOWER(TRIM(p.city)) = LOWER(?)`;
+            params.push(city);
         }
 
         if (min_rent) {
@@ -180,7 +190,7 @@ exports.getAllPGs = async (req, res) => {
             params.push(...amenityList, amenityList.length);
         }
 
-        query += ` GROUP BY p.id, p.name, p.location, p.rent, p.security_fee, p.number_of_floors, p.is_active, p.created_at, p.manual_rooms_enabled, p.manual_total_rooms, p.manual_vacant_rooms`;
+        query += ` GROUP BY p.id, p.name, p.location, p.city, p.rent, p.security_fee, p.number_of_floors, p.is_active, p.created_at, p.manual_rooms_enabled, p.manual_total_rooms, p.manual_vacant_rooms`;
 
         const havingClauses = [];
 
@@ -312,6 +322,22 @@ exports.getAllPGs = async (req, res) => {
     }
 };
 
+// Cities that have at least one active PG, for the city filter.  GET /api/public/pgs/cities
+exports.getPGCities = async (req, res) => {
+    try {
+        await ensurePgCitySchema();
+        const [rows] = await db.query(
+            `SELECT MIN(TRIM(city)) AS city, COUNT(*) AS pg_count FROM pgs
+              WHERE is_active = 1 AND city IS NOT NULL AND TRIM(city) <> ''
+              GROUP BY LOWER(TRIM(city)) ORDER BY pg_count DESC, city ASC`
+        );
+        res.json({ success: true, data: rows.map(r => ({ city: r.city, pg_count: Number(r.pg_count) })) });
+    } catch (error) {
+        console.error("Get PG cities error:", error);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
 // ============================================================
 // FIXED: Get PG Details with combined feedbacks (public + tenant)
 // ============================================================
@@ -320,6 +346,7 @@ exports.getPGDetails = async (req, res) => {
         const { id } = req.params;
 
         const connection = db; // pool: acquires + releases per query, can never leak
+        await ensurePgCitySchema();
 
         const [pgRows] = await connection.execute(
             `
@@ -327,6 +354,7 @@ exports.getPGDetails = async (req, res) => {
                 p.id,
                 p.name,
                 p.location,
+                p.city,
                 p.rent,
                 p.security_fee,
                 p.number_of_floors,

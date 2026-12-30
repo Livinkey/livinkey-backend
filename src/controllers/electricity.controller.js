@@ -64,6 +64,26 @@ exports.lastReading = async (req, res) => {
     } catch (e) { console.error("Last reading:", e); res.status(500).json({ success: false, message: "Could not fetch the last reading." }); }
 };
 
+// ---------- Latest readings (previous + current, with photos) ----------
+const MeterHistory = require("../services/meter.history.service");
+
+exports.history = async (req, res) => {
+    try {
+        const roomId = parseInt(req.query.room_id, 10) || null;
+        const tenantId = parseInt(req.query.tenant_id, 10) || null;
+        if (!roomId && !tenantId) return res.status(400).json({ success: false, message: "Choose a room or tenant." });
+        const scope = await scopeFor(req);
+        if (Array.isArray(scope)) {
+            const pgId = await Electricity.resolvePgId({ roomId, tenantIds: tenantId ? [tenantId] : [] });
+            if (!pgId || !scope.map(Number).includes(Number(pgId))) {
+                return res.status(403).json({ success: false, message: "You do not have access to this PG." });
+            }
+        }
+        const data = tenantId ? await MeterHistory.forTenant(tenantId) : await MeterHistory.forRoom(roomId);
+        res.json({ success: true, data, limit: MeterHistory.HISTORY_LIMIT });
+    } catch (e) { console.error("Meter history:", e); res.status(500).json({ success: false, message: "Could not load previous readings." }); }
+};
+
 // ---------- Meter reading history ----------
 const pgScope = require("../utils/pg.scope");
 

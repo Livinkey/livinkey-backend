@@ -6,6 +6,7 @@ const fs = require("fs");
 const { generateQRCode } = require("../utils/helpers");
 const RoomPay = require("../services/room.payment.service");
 const ensureRoomBillingSchema = require("../config/room.billing.schema");
+const MeterHistory = require("../services/meter.history.service");
 // FIXED: needed to notify admins when a tenant submits a payment proof
 const NotificationEventManager = require("../utils/notification.events");
 
@@ -370,6 +371,8 @@ const getBillDetails = async (req, res) => {
             bill: {
                 id: bill.id,
                 rent_amount: parseFloat(bill.rent_amount),
+                rent_included: Number(bill.rent_included ?? 1) === 1,
+                rent_note: bill.rent_note || null,
                 electricity_amount: parseFloat(bill.electricity_amount || 0),
                 electricity_meter_image: bill.electricity_meter_image,
                 electricity_meter_image_2: bill.electricity_meter_image_2 || null,
@@ -1374,7 +1377,20 @@ const downloadPaymentReceipt = async (req, res) => {
     }
 };
 
+// The tenant's latest meter readings (previous + current, with photos).
+const getMeterHistory = async (req, res) => {
+    try {
+        await ensureRoomBillingSchema();
+        const data = await MeterHistory.forTenant(req.tenant.id);
+        res.json({ success: true, data, limit: MeterHistory.HISTORY_LIMIT });
+    } catch (error) {
+        console.error("Meter history error:", error);
+        res.status(500).json({ success: false, message: "Could not load your meter readings." });
+    }
+};
+
 module.exports = {
+    getMeterHistory,
     getBillDetails,
     generatePaymentQR,
     generatePartialPaymentQR,

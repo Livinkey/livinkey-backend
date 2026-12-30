@@ -250,7 +250,18 @@ const sendBillEmail = async (email, tenantName, billData, qrCodeUrl, partialQrUr
     const totalDue = totalAmount + fineAmount;
     const partialAmount = totalDue * 0.5;
 
-    const content = buildBillContent(billData, totalDue, partialAmount, qrCodeUrl, partialQrUrl, meterImageUrl, adminQrUrl, meterImageUrl2);
+    // Earlier readings are listed in the e-mail too, so the tenant can check the figures.
+    let readingHistory = [];
+    if (billData.tenant_id && billData.current_reading !== null && billData.current_reading !== undefined) {
+        try {
+            const MeterHistory = require("./meter.history.service");
+            readingHistory = (await MeterHistory.forTenant(billData.tenant_id))
+                .filter(r => Number(r.bill_id) !== Number(billData.id) && r.current_reading !== null)
+                .slice(0, MeterHistory.HISTORY_LIMIT - 1);
+        } catch (e) { console.error("Reading history for e-mail:", e.message); }
+    }
+
+    const content = buildBillContent({ ...billData, reading_history: readingHistory }, totalDue, partialAmount, qrCodeUrl, partialQrUrl, meterImageUrl, adminQrUrl, meterImageUrl2);
     
     const html = buildEmailTemplate({
         title: '📄 New Bill Generated - Livinkey',

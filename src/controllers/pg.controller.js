@@ -1,14 +1,19 @@
 const pgService = require("../services/pg.service");
+const { cleanCity } = require("../utils/city");
 
 // =============================================
 // PG Controller - Request/Response Handling
 // =============================================
+
+/** Rent / security may be 0 or any positive amount; only blank or negative values are rejected. */
+const isAmount = (v) => v !== undefined && v !== null && String(v).trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0;
 
 const createPG = async (req, res) => {
     try {
         const {
             name,
             location,
+            city,
             number_of_floors,
             rent,
             security_fee,
@@ -31,10 +36,10 @@ const createPG = async (req, res) => {
             });
         }
 
-        if (!rent || rent <= 0) {
+        if (!isAmount(rent)) {
             return res.status(400).json({
                 success: false,
-                message: "Rent is required and must be greater than 0."
+                message: "Rent is required (0 or more)."
             });
         }
 
@@ -120,6 +125,8 @@ const createPG = async (req, res) => {
         const pgData = {
             name,
             location,
+            // Left undefined when a client does not send it, so an update keeps the saved city.
+            city: city === undefined ? undefined : cleanCity(city),
             number_of_floors: parseInt(number_of_floors),
             rent: parseFloat(rent),
             security_fee: parseFloat(security_fee) || 0,
@@ -240,6 +247,7 @@ const updatePG = async (req, res) => {
         const {
             name,
             location,
+            city,
             number_of_floors,
             rent,
             security_fee,
@@ -262,10 +270,10 @@ const updatePG = async (req, res) => {
             });
         }
 
-        if (!rent || rent <= 0) {
+        if (!isAmount(rent)) {
             return res.status(400).json({
                 success: false,
-                message: "Rent is required and must be greater than 0."
+                message: "Rent is required (0 or more)."
             });
         }
 
@@ -341,6 +349,8 @@ const updatePG = async (req, res) => {
         const pgData = {
             name,
             location,
+            // Left undefined when a client does not send it, so an update keeps the saved city.
+            city: city === undefined ? undefined : cleanCity(city),
             number_of_floors: parseInt(number_of_floors),
             rent: parseFloat(rent),
             security_fee: parseFloat(security_fee) || 0,

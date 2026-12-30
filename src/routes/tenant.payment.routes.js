@@ -21,6 +21,9 @@ router.post("/payment-qr", tenantPaymentController.generatePaymentQR);
 // Backward-compatible alias for older tenant app builds.
 router.post("/partial-qr", tenantPaymentController.generatePartialPaymentQR);
 
+// Latest meter readings
+router.get("/meter-history", tenantPaymentController.getMeterHistory);
+
 // Submit payment proof
 router.post(
     "/proof",

@@ -163,12 +163,13 @@ const createTenant = async (tenantData, files = {}) => {
 
             // Move-in rent: recorded exactly once, and only when the admin says it was collected.
             // (rent_collected defaults to true so older clients behave as before.)
-            if (tenantData.rent_collected !== false) {
+            const moveInRent = optionalAmount(tenantData.rent_collected_amount) || RoomTerms.shareOf(tenantData.rent, occupants);
+            if (tenantData.rent_collected !== false && moveInRent > 0) {
                 await RentPayments.recordInitialRent(connection, {
                     tenantId,
                     roomId: tenantData.room_id,
                     adminId: tenantData.created_by,
-                    rent: optionalAmount(tenantData.rent_collected_amount) || RoomTerms.shareOf(tenantData.rent, occupants),
+                    rent: moveInRent,
                     paidFrom: tenantData.paid_from,
                     paidTill: tenantData.paid_till
                 });

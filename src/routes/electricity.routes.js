@@ -11,6 +11,7 @@ router.use(auth, role("super_admin", "admin"), activityAudit);
 // Billing staff use these while creating a bill
 router.post("/calculate", permission("bills", "add"), controller.calculate);
 router.get("/last-reading", permission("bills", "add"), controller.lastReading);
+router.get("/history", permission("bills", "view"), controller.history);
 router.get("/settings", permission("bills", "view"), controller.listSettings);
 router.get("/settings/:pgId", permission("bills", "view"), controller.getSettings);
 

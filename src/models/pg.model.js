@@ -1,10 +1,12 @@
 const db = require("../config/db");
+const ensurePgCitySchema = require("../config/pg.city.schema");
 
 // =============================================
 // PG Model - Pure SQL Operations
 // =============================================
 
 const createPG = async (connection, pgData) => {
+    await ensurePgCitySchema();
     const [result] = await connection.execute(
         `
         INSERT INTO pgs (
@@ -23,8 +25,9 @@ const createPG = async (connection, pgData) => {
             payment_upi_id,
             tenant_agreement_enabled,
             tenant_agreement_text,
-            created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_by,
+            city
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         [
             pgData.name,
@@ -42,7 +45,8 @@ const createPG = async (connection, pgData) => {
             pgData.payment_upi_id || null,
             pgData.tenant_agreement_enabled === false ? 0 : 1,
             pgData.tenant_agreement_text || null,
-            pgData.created_by
+            pgData.created_by,
+            pgData.city || null
         ]
     );
     return result.insertId;
@@ -105,12 +109,14 @@ const findByName = async (name, excludeId = null) => {
 };
 
 const findById = async (pgId) => {
+    await ensurePgCitySchema();
     const [rows] = await db.execute(
         `
         SELECT
             id,
             name,
             location,
+            city,
             number_of_floors,
             rent,
             security_fee,
@@ -339,11 +345,13 @@ const getPGWithDetails = async (pgId) => {
 // FIXED: getAllPGs - Only active rooms
 // ============================================
 const getAllPGs = async (search = null, isActive = null) => {
+    await ensurePgCitySchema();
     let baseQuery = `
         SELECT
             p.id,
             p.name,
             p.location,
+            p.city,
             p.number_of_floors,
             p.rent,
             p.security_fee,
@@ -366,9 +374,9 @@ const getAllPGs = async (search = null, isActive = null) => {
     const params = [];
 
     if (search) {
-        baseQuery += ` AND (p.name LIKE ? OR p.location LIKE ?)`;
+        baseQuery += ` AND (p.name LIKE ? OR p.location LIKE ? OR p.city LIKE ?)`;
         const searchPattern = `%${search}%`;
-        params.push(searchPattern, searchPattern);
+        params.push(searchPattern, searchPattern, searchPattern);
     }
 
     if (isActive !== null) {
@@ -489,6 +497,7 @@ const updatePG = async (connection, pgId, pgData) => {
         SET
             name = ?,
             location = ?,
+            city = IF(?, ?, city),
             number_of_floors = ?,
             rent = ?,
             security_fee = ?,
@@ -507,6 +516,8 @@ const updatePG = async (connection, pgId, pgData) => {
         [
             pgData.name,
             pgData.location,
+            pgData.city === undefined ? 0 : 1,
+            pgData.city ?? null,
             pgData.number_of_floors,
             pgData.rent || 0,
             pgData.security_fee || 0,

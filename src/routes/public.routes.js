@@ -57,6 +57,7 @@ router.get("/site-config", medium, siteSettingsController.getPublicConfig);
 
 // Public PG routes (No Auth Required)
 router.get("/pgs/stats", medium, publicPGController.getPGStats);
+router.get("/pgs/cities", short, publicPGController.getPGCities);
 router.get("/pgs", short, publicPGController.getAllPGs);
 router.get("/pgs/:id", short, publicPGController.getPGDetails);
 

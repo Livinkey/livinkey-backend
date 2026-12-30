@@ -293,6 +293,22 @@ const meterReadingsHtml = (b) => {
         + `<tr><td colspan="2" style="padding: 2px 0 6px 12px; color: #718096; font-size: 12px;">Total used: <strong style="color:#4a5568;">${n(b.units_consumed != null ? b.units_consumed : Number(mainUnits) + Number(invUnits))} units</strong></td></tr>`;
 };
 
+/** Small table of the earlier meter readings (previous -> current). */
+const readingHistoryHtml = (b) => {
+    const rows = b.reading_history || [];
+    if (!rows.length) return "";
+    const n = (v) => (v === null || v === undefined ? "-" : Number(v));
+    const cell = "padding:6px 4px;border-top:1px solid #e8ecf1;font-size:12px;color:#4a5568;";
+    return `
+    <tr><td style="padding: 0 0 16px 0;">
+        <p style="color:#000000;font-size:14px;font-weight:600;margin:0 0 6px 0;">Previous meter readings</p>
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+            <tr><td style="${cell}font-weight:600;">Month</td><td style="${cell}font-weight:600;">Previous &rarr; Current</td><td style="${cell}font-weight:600;text-align:right;">Units</td></tr>
+            ${rows.map(r => `<tr><td style="${cell}">${String(r.billing_month || "-").replace(/[^0-9-]/g, "")}</td><td style="${cell}">${n(r.previous_reading)} &rarr; ${n(r.current_reading)}${r.inverter_current_reading !== null ? `<br>Inverter: ${n(r.inverter_previous_reading)} &rarr; ${n(r.inverter_current_reading)}` : ""}</td><td style="${cell}text-align:right;">${n(r.units)}</td></tr>`).join("")}
+        </table>
+    </td></tr>`;
+};
+
 const buildBillContent = (billData, totalDue, partialAmount, qrCodeUrl, partialQrUrl, meterImageUrl, adminQrUrl, meterImageUrl2 = null) => {
     const fineAmount = parseFloat(billData.fine_amount) || 0;
     
@@ -432,8 +448,9 @@ const buildBillContent = (billData, totalDue, partialAmount, qrCodeUrl, partialQ
                             <table width="100%" style="border-collapse: collapse;">
                                 <tr>
                                     <td style="padding: 6px 0; color: #4a5568;">Rent</td>
-                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">₹${parseFloat(billData.rent_amount).toFixed(2)}</td>
-                                </tr>
+                                    <td style="padding: 6px 0; text-align: right; font-weight: 500; color: #000000;">${billData.rent_included !== undefined && Number(billData.rent_included) === 0 ? "Not included" : `₹${parseFloat(billData.rent_amount).toFixed(2)}`}</td>
+                                </tr>${billData.rent_note ? `
+                                <tr><td colspan="2" style="padding: 0 0 6px 0; color: #718096; font-size: 12px;">${String(billData.rent_note).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</td></tr>` : ''}
                                 ${parseFloat(billData.electricity_amount || 0) > 0 ? `
                                 <tr>
                                     <td style="padding: 6px 0; color: #4a5568;">Electricity</td>
@@ -484,6 +501,7 @@ const buildBillContent = (billData, totalDue, partialAmount, qrCodeUrl, partialQ
     ${paymentDetailsHtml}
     ${paymentDetailsQrHtml}
     ${meterHtml}
+    ${readingHistoryHtml(billData)}
     ${adminQrHtml}
     ${fullQrHtml}
     ${partialQrHtml}

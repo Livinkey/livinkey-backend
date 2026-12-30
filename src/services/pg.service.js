@@ -4,6 +4,7 @@ const ensureRoomBillingSchema = require("../config/room.billing.schema");
 const RoomTerms = require("./room.terms.service");
 
 const roomSecurity = (room, pg) => (room.security_fee === undefined || room.security_fee === null || room.security_fee === "" ? null : Number(room.security_fee));
+const roomRent = (room, pg) => (room.rent === undefined || room.rent === null || room.rent === "" ? Number(pg.rent) || 0 : Number(room.rent) || 0);
 const { uploadFile, deleteFile } = require("./upload.service");
 const NotificationEventManager = require("../utils/notification.events");
 
@@ -45,6 +46,7 @@ const createPG = async (pgData, files = {}) => {
         const pgId = await PGModel.createPG(connection, {
             name: pgData.name,
             location: pgData.location,
+            city: pgData.city,
             number_of_floors: parseInt(pgData.number_of_floors),
             rent: pgData.rent || 0,
             security_fee: pgData.security_fee || 0,
@@ -107,7 +109,7 @@ const createPG = async (pgData, files = {}) => {
                     floorId,
                     roomData.room_number,
                     parseInt(roomData.capacity),
-                    roomData.rent || pgData.rent || 0,
+                    roomRent(roomData, pgData),
                     roomSecurity(roomData) ?? (pgData.security_fee || 0)
                 );
             }
@@ -258,6 +260,7 @@ const updatePG = async (pgId, pgData, files = {}) => {
         await PGModel.updatePG(connection, pgId, {
             name: pgData.name,
             location: pgData.location,
+            city: pgData.city,
             number_of_floors: parseInt(pgData.number_of_floors),
             rent: pgData.rent || 0,
             security_fee: pgData.security_fee || 0,
@@ -374,7 +377,7 @@ const updatePG = async (pgId, pgData, files = {}) => {
                          WHERE id = ? AND room_number = ?`,
                         [
                             parseInt(roomData.capacity), 
-                            roomData.rent || pgData.rent || 0,
+                            roomRent(roomData, pgData),
                             roomSecurity(roomData),
                             existingRoom[0].id,
                             roomData.room_number
@@ -391,7 +394,7 @@ const updatePG = async (pgId, pgData, files = {}) => {
                             floorId,
                             roomData.room_number,
                             parseInt(roomData.capacity),
-                            roomData.rent || pgData.rent || 0,
+                            roomRent(roomData, pgData),
                             roomSecurity(roomData) ?? (pgData.security_fee || 0)
                         ]
                     );

@@ -240,7 +240,6 @@ const getUnpaidTenants = async () => {
           AND t.is_active=1
           AND r.is_active=1
           AND r.deleted_at IS NULL
-          AND td.rent > 0
         ORDER BY p.name, r.room_number, t.full_name
         `
     );

@@ -27,18 +27,19 @@ const syncRoomTenants = async (conn, roomId) => {
          INNER JOIN tenants t ON t.id = td.tenant_id
          INNER JOIN rooms r ON r.id = td.room_id
          LEFT JOIN room_deposits d ON d.id = td.deposit_id
-         SET td.rent = COALESCE(NULLIF(r.rent, 0), td.rent),
+         SET td.rent = COALESCE(r.rent, td.rent),
              td.security_fee = COALESCE(d.amount, r.security_fee, td.security_fee)
          WHERE td.room_id = ? AND t.role = 'tenant' AND t.is_active = 1`, [roomId]);
 };
 
 /** Save new room terms (entered in the tenant form) and apply them to all occupants. */
 const saveRoomTerms = async (conn, roomId, { rent, security }) => {
-    const r = Number(rent);
-    const s = Number(security);
+    const toNumber = (v) => (v === undefined || v === null || v === "" ? NaN : Number(v));
+    const r = toNumber(rent);
+    const s = toNumber(security);
     await conn.query(
         `UPDATE rooms SET rent = COALESCE(?, rent), security_fee = COALESCE(?, security_fee) WHERE id = ?`,
-        [Number.isFinite(r) && r > 0 ? money(r) : null, Number.isFinite(s) && s >= 0 ? money(s) : null, roomId]);
+        [Number.isFinite(r) && r >= 0 ? money(r) : null, Number.isFinite(s) && s >= 0 ? money(s) : null, roomId]);
     await syncRoomTenants(conn, roomId);
 };
 

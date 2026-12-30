@@ -136,6 +136,10 @@ const ensureRoomBillingSchema = () => {
                     await conn.query(`ALTER TABLE payment_proofs MODIFY COLUMN payment_scope
                                       ENUM('bill','outstanding','room') NOT NULL DEFAULT 'bill'`);
                 }
+                // Bills with or without rent (rent_note explains to the tenant why rent is left out)
+                await addColumn(conn, "bills", "rent_included", "rent_included TINYINT(1) NOT NULL DEFAULT 1");
+                await addColumn(conn, "bills", "rent_note", "rent_note VARCHAR(255) NULL");
+                await addColumn(conn, "bill_group_members", "rent_included", "rent_included TINYINT(1) NOT NULL DEFAULT 1");
                 await migrateData(conn);
                 await require("./room.deposit.schema")(conn, addColumn);
             } finally {

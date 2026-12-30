@@ -137,6 +137,7 @@ const indexExists = async (conn, table, index) => {
 };
 
 const runSchema = async () => {
+    await require("../config/room.billing.schema")(); // bills.rent_included is read below
     const conn = await db.getConnection();
     try {
         // Provenance + lifecycle columns on the cash payment record
@@ -358,7 +359,7 @@ const findOpenBills = async (conn, tenantId) => {
                 (b.total_amount + COALESCE(b.fine_amount, 0) - COALESCE(b.paid_amount, 0)) AS due,
                 (b.bill_group_id IS NOT NULL) AS shared
          FROM bills b
-         WHERE b.deleted_at IS NULL AND b.status <> 'paid' AND b.rent_amount > 0 AND ${OWN_OR_GROUP}
+         WHERE b.deleted_at IS NULL AND b.status <> 'paid' AND b.rent_amount > 0 AND b.rent_included = 1 AND ${OWN_OR_GROUP}
          ORDER BY b.period_from`,
         [tenantId, tenantId]
     );

@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const db = require("../config/db");
 const billService = require("../services/bill.service");
 const RoomPay = require("../services/room.payment.service");
+const RentCoverage = require("../services/rent.coverage.service");
 const ensureRoomBillingSchema = require("../config/room.billing.schema");
 const { deleteFile } = require("../services/upload.service");
 // FIXED: needed to notify the tenant when their proof is verified/rejected
@@ -55,6 +56,7 @@ exports.getPaymentProofs = async (req, res) => {
                     b.period_from,
                     b.period_till,
                 b.rent_amount,
+                b.rent_included,
                 b.electricity_amount,
                 b.maintenance_amount,
                 b.other_charges,
@@ -170,6 +172,7 @@ exports.getPaymentProofById = async (req, res) => {
                     b.period_from,
                     b.period_till,
                 b.rent_amount,
+                b.rent_included,
                 b.electricity_amount,
                 b.maintenance_amount,
                 b.other_charges,
@@ -417,6 +420,13 @@ exports.verifyPaymentProof = async (req, res) => {
 
         const allocation = await buildVerificationAllocations(connection, proof, true);
 
+        // Paid from / till belong to rent: they apply only to allocated bills that carry rent.
+        const rentTenantsByBill = new Map();
+        for (const a of allocation.allocations) {
+            rentTenantsByBill.set(a.bill_id, await RentCoverage.rentTenantIds(connection, a.bill_id));
+        }
+        const coversRent = [...rentTenantsByBill.values()].some((ids) => ids.length);
+
         const [duplicateProof] = await connection.execute(
             `SELECT id FROM payment_proofs
              WHERE tenant_id=? AND transaction_id=? AND id<>? LIMIT 1`,
@@ -466,8 +476,8 @@ exports.verifyPaymentProof = async (req, res) => {
                     a.bill_id,
                     a.amount,
                     proof.transaction_id,
-                    paid_from || proof.paid_from || null,
-                    paid_till || proof.paid_till || null,
+                    rentTenantsByBill.get(a.bill_id).length ? (paid_from || proof.paid_from || null) : null,
+                    rentTenantsByBill.get(a.bill_id).length ? (paid_till || proof.paid_till || null) : null,
                     a.is_partial ? 1 : 0
                 ]
             );
@@ -545,28 +555,8 @@ exports.verifyPaymentProof = async (req, res) => {
         // Sync paid_from / paid_till for every tenant who owns or shares any
         // allocated bill. Full/group bills must update all roommates, matching
         // the behaviour already used by cash and direct payment paths.
-        if (paid_from && paid_till) {
-            const tenantIdsToUpdate = new Set([Number(proof.tenant_id)]);
-            for (const a of allocationRows) {
-                const [groupTenants] = await connection.execute(
-                    `SELECT bgm.tenant_id
-                     FROM bill_group_members bgm
-                     INNER JOIN bill_groups bg ON bg.id = bgm.bill_group_id
-                     WHERE bg.bill_id = ?`,
-                    [a.bill_id]
-                );
-                if (groupTenants.length) {
-                    groupTenants.forEach((r) => tenantIdsToUpdate.add(Number(r.tenant_id)));
-                } else {
-                    const [billOwner] = await connection.execute(
-                        `SELECT tenant_id FROM bills WHERE id = ? LIMIT 1`,
-                        [a.bill_id]
-                    );
-                    if (billOwner.length) {
-                        tenantIdsToUpdate.add(Number(billOwner[0].tenant_id));
-                    }
-                }
-            }
+        if (paid_from && paid_till && coversRent) {
+            const tenantIdsToUpdate = new Set([...rentTenantsByBill.values()].flat());
             for (const tenantId of tenantIdsToUpdate) {
                 await billService.updateTenantPaymentDates(
                     connection,

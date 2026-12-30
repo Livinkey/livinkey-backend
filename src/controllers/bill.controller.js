@@ -24,8 +24,20 @@ const createBill = async (req, res) => {
             previous_reading,
             current_reading,
             inverter_previous_reading,
-            inverter_current_reading
+            inverter_current_reading,
+            rent_excluded_tenant_ids,
+            rent_override_tenant_ids
         } = req.body;
+
+        // undefined = "decide automatically"; an array = the admin's choice
+        const idList = (value) => {
+            if (value === undefined || value === null || value === "") return undefined;
+            let list = value;
+            if (typeof list === "string") {
+                try { list = JSON.parse(list); } catch (_) { list = list.split(","); }
+            }
+            return (Array.isArray(list) ? list : [list]).map(Number).filter(Number.isInteger);
+        };
 
         let selectedTenantIds = [];
         if (tenant_ids) {
@@ -45,7 +57,9 @@ const createBill = async (req, res) => {
         }
 
         const billData = {
-            rent_amount: parseFloat(rent_amount),
+            rent_amount: parseFloat(rent_amount || 0),
+            rent_excluded_tenant_ids: idList(rent_excluded_tenant_ids),
+            rent_override_tenant_ids: idList(rent_override_tenant_ids),
             electricity_amount: parseFloat(electricity_amount || 0),
             maintenance_amount: parseFloat(maintenance_amount || 0),
             other_charges: parseFloat(other_charges || 0),
@@ -99,11 +113,12 @@ const createBill = async (req, res) => {
 
         const result = await billService.createBillsForTenants(selectedTenantIds, billData, files);
 
+        const noCharge = result.skipped_count ? ` ${result.skipped_count} tenant(s) had nothing to pay, so no bill was sent to them.` : "";
         return res.status(201).json({
             success: true,
-            message: result.failed_count
-                ? `Bills created for ${result.created_count} tenant(s); ${result.failed_count} tenant(s) were skipped`
-                : `Bills created and sent successfully to ${result.created_count} tenant(s)`,
+            message: (result.failed_count
+                ? `Bills created for ${result.created_count} tenant(s); ${result.failed_count} tenant(s) failed.`
+                : `Bills created and sent successfully to ${result.created_count} tenant(s).`) + noCharge,
             data: result
         });
 
@@ -113,6 +128,17 @@ const createBill = async (req, res) => {
             success: false,
             message: error.message || "Internal server error"
         });
+    }
+};
+
+/** GET /bills/rent-status?room_id=&billing_month= - who in the room has already paid this month's rent. */
+const getRentStatus = async (req, res) => {
+    try {
+        const data = await billService.getRoomRentStatus(parseInt(req.query.room_id, 10), String(req.query.billing_month || ""));
+        return res.status(200).json({ success: true, data });
+    } catch (error) {
+        console.error("Rent status error:", error);
+        return res.status(400).json({ success: false, message: error.message || "Could not check the rent status." });
     }
 };
 
@@ -262,8 +288,8 @@ const addPayment = async (req, res) => {
             });
         }
 
-        // ✅ FIXED: Require paid_from and paid_till
-        if (!paid_from || !paid_till) {
+        // Paid from / till are mandatory only when the bill carries rent
+        if ((!paid_from || !paid_till) && await billService.billHasRent(parseInt(id, 10))) {
             return res.status(400).json({
                 success: false,
                 message: "Paid from and paid till dates are required"
@@ -386,7 +412,7 @@ const requestCashPaymentOTP = async (req, res) => {
             });
         }
 
-        if (!paid_from || !paid_till) {
+        if ((!paid_from || !paid_till) && await billService.billHasRent(parseInt(id, 10))) {
             return res.status(400).json({
                 success: false,
                 message: "Paid from and paid till dates are required"
@@ -442,7 +468,7 @@ const verifyCashPayment = async (req, res) => {
             });
         }
 
-        if (!paid_from || !paid_till) {
+        if ((!paid_from || !paid_till) && await billService.billHasRent(parseInt(id, 10))) {
             return res.status(400).json({
                 success: false,
                 message: "Paid from and paid till dates are required"
@@ -573,6 +599,7 @@ const deleteBill = async (req, res) => {
 
 module.exports = {
     createBill,
+    getRentStatus,
     getUnpaidTenants,
     getBills,
     getBillById,

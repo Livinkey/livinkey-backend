@@ -1,3 +1,6 @@
+/** Rent / security may be 0 or any positive amount; only blank or negative values are rejected. */
+const isAmount = (v) => v !== undefined && v !== null && String(v).trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0;
+
 const tenantService = require("../services/tenant.service");
 const { sendGuestMessageEmail } = require("../services/mail.service");
 const db = require("../config/db");
@@ -51,7 +54,7 @@ const createTenant = async (req, res) => {
         }
 
         if (role === 'tenant') {
-            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !arrival_date || !period_of_stay || (rentCollected && (!paid_from || !paid_till))) {
+            if (!pg_id || !room_id || !residency || !isAmount(rent) || !isAmount(security_fee) || !payment_date || !arrival_date || !period_of_stay || (rentCollected && (!paid_from || !paid_till))) {
                 return res.status(400).json({
                     success: false,
                     message: rentCollected
@@ -321,7 +324,7 @@ const updateTenant = async (req, res) => {
         }
 
         if (role === 'tenant') {
-            if (!pg_id || !room_id || !residency || !rent || !security_fee || !payment_date || !arrival_date || !period_of_stay) {
+            if (!pg_id || !room_id || !residency || !isAmount(rent) || !isAmount(security_fee) || !payment_date || !arrival_date || !period_of_stay) {
                 return res.status(400).json({
                     success: false,
                     message: "All tenant-specific fields are required: pg_id, room_id, residency, rent, security_fee, payment_date, arrival_date, period_of_stay"

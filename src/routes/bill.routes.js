@@ -125,6 +125,14 @@ router.get(
     billController.getUnpaidTenants
 );
 
+// WHO HAS ALREADY PAID RENT (used by the create-bill form)
+router.get(
+    "/rent-status",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("bills", "view"),
+    billController.getRentStatus
+);
+
 // GET BILL STATS
 router.get(
     "/stats",
