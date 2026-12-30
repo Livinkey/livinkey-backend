@@ -147,9 +147,20 @@ function buildAdminWhere(filters = {}, { skipStatus = false } = {}) {
     if (filters.has_image === "1") where += ` AND mr.image_url IS NOT NULL AND mr.image_url <> ''`;
     if (filters.has_image === "0") where += ` AND (mr.image_url IS NULL OR mr.image_url = '')`;
     if (filters.search && String(filters.search).trim()) {
-        where += ` AND (t.full_name LIKE ? OR t.email LIKE ? OR t.phone LIKE ? OR r.room_number LIKE ? OR p.name LIKE ? OR mr.issue_type LIKE ? OR mr.description LIKE ?)`;
-        const like = `%${String(filters.search).trim()}%`;
-        params.push(like, like, like, like, like, like, like);
+        const term = String(filters.search).trim();
+        const idMatch = /^#\s*(\d+)$/.exec(term);
+        if (idMatch) {
+            // "#12" means exactly that request
+            where += ` AND mr.id = ?`;
+            params.push(Number(idMatch[1]));
+        } else {
+            // a bare number can be a request ID, a room or part of a phone number
+            const isNumber = /^\d+$/.test(term);
+            where += ` AND (t.full_name LIKE ? OR t.email LIKE ? OR t.phone LIKE ? OR r.room_number LIKE ? OR p.name LIKE ? OR mr.issue_type LIKE ? OR mr.description LIKE ?${isNumber ? ' OR mr.id = ?' : ''})`;
+            const like = `%${term}%`;
+            params.push(like, like, like, like, like, like, like);
+            if (isNumber) params.push(Number(term));
+        }
     }
     return { where, params };
 }
