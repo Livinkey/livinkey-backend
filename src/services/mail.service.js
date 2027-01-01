@@ -1001,13 +1001,17 @@ const sendTenantStayExpiryEmail = async (email, tenantName, pgName, endDate) => 
     await transporter.sendMail({ from:`"Livinkey" <${process.env.EMAIL_USER}>`, to:email, subject:'🏠 Livinkey - Your Stay Period Ends in One Month', html });
 };
 
-const sendAdminStayExpiryEmail = async (email, adminName, tenantName, pgName, endDate) => {
+// One e-mail per room: room = { pgName, roomNumber, totalTenants, tenants: [{ name, phone, endDate }] }
+const sendAdminStayExpiryEmail = async (email, adminName, room) => {
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    const rows = room.tenants.map((t, i) => `
+      <tr><td style="color:#4a5568;font-size:15px;line-height:1.6;text-align:center;padding-top:8px;">${i + 1}. <strong>${esc(t.name)}</strong> · ${esc(t.phone)} · ends <strong>${esc(t.endDate)}</strong></td></tr>`).join('');
     const content = `
-      <tr><td style="color:#000;font-size:22px;font-weight:600;padding-bottom:10px;text-align:center;">Tenant Stay Expiry Alert</td></tr>
-      <tr><td style="color:#4a5568;font-size:16px;line-height:1.7;text-align:center;">Hello <strong>${adminName}</strong>, tenant <strong>${tenantName}</strong>'s agreed stay at <strong>${pgName || 'Livinkey'}</strong> will end in one month, on <strong>${endDate}</strong>.</td></tr>
-      <tr><td style="color:#4a5568;font-size:16px;line-height:1.7;text-align:center;padding-top:10px;">Please contact the tenant if an extension is required.</td></tr>`;
-    const html = buildEmailTemplate({ title:'⚠️ Livinkey Tenant Stay Expiry', content, headerIcon:'⚠️', headerLabel:'Livinkey Admin', headerColor:'#92C24A', alertMessage:'Review the tenant agreement and extension request if applicable.', alertColor:'#e67e22', footerText:'This is an automated message from Livinkey.' });
-    await transporter.sendMail({ from:`"Livinkey Admin" <${process.env.EMAIL_USER}>`, to:email, subject:`⚠️ Livinkey - ${tenantName} Stay Ends in One Month`, html });
+      <tr><td style="color:#000;font-size:22px;font-weight:600;padding-bottom:10px;text-align:center;">Room Stay Expiry Alert</td></tr>
+      <tr><td style="color:#4a5568;font-size:16px;line-height:1.7;text-align:center;">Hello <strong>${esc(adminName)}</strong>, <strong>${esc(room.pgName)}</strong>, Room <strong>${esc(room.roomNumber)}</strong><br>Tenants in room: ${room.totalTenants}, stay ending: ${room.tenants.length}</td></tr>${rows}
+      <tr><td style="color:#4a5568;font-size:16px;line-height:1.7;text-align:center;padding-top:10px;">Please contact them if an extension is required.</td></tr>`;
+    const html = buildEmailTemplate({ title:'⚠️ Livinkey Room Stay Expiry', content, headerIcon:'⚠️', headerLabel:'Livinkey Admin', headerColor:'#92C24A', alertMessage:'Review the tenant agreements and extension requests if applicable.', alertColor:'#e67e22', footerText:'This is an automated message from Livinkey.' });
+    await transporter.sendMail({ from:`"Livinkey Admin" <${process.env.EMAIL_USER}>`, to:email, subject:`⚠️ Livinkey - ${room.pgName} Room ${room.roomNumber} Stay Ending Soon`, html });
 };
 
 module.exports = {

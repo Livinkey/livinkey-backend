@@ -1,6 +1,8 @@
 const NotificationService = require("../services/notification.service");
 const db = require("../config/db");
 const efrroRules = require('./efrro');
+const { normalizePhone } = require('./phone');
+const { fmtDate } = require('../services/messaging.templates');
 const AppSettings = require("../services/app.settings.service");
 const { generateNotificationMessages } = NotificationService;
 const tenantNotificationService = require("../services/tenant.notification.service");
@@ -126,41 +128,54 @@ class NotificationEventManager {
     }
 
     /**
-     * Check tenant stay periods ending in exactly one month.
-     * Runs daily and is date-exact, so each tenant is notified once for the matching end date.
+     * Check tenant stay periods ending in one month. Runs daily.
+     *  - TENANTS get their own reminder exactly one month before their own end date.
+     *  - ADMINS get ONE message per ROOM (not per tenant). It also covers roommates whose own
+     *    one-month date falls within the next 30 days, so they do not cause a second message.
      * WhatsApp is attempted first; email is used as fallback.
      */
     static async checkTenantStayExpiry() {
-        const db = require('../config/db');
         const messagingService = require('../services/messaging.service');
         const { sendTenantStayExpiryEmail, sendAdminStayExpiryEmail } = require('../services/mail.service');
         try {
-            const connection = await db.getConnection();
-            const [tenants] = await connection.execute(`
-                SELECT t.id, t.full_name, t.email, t.country_code, t.phone, t.international_phone,
-                       td.period_of_stay, td.arrival_date, p.name AS pg_name,
-                       DATE_ADD(td.arrival_date, INTERVAL td.period_of_stay MONTH) AS stay_end_date
-                FROM tenants t
-                INNER JOIN tenant_details td ON td.tenant_id = t.id
-                LEFT JOIN pgs p ON p.id = td.pg_id
-                WHERE t.role='tenant' AND t.is_active=1 AND td.period_of_stay BETWEEN 1 AND 12
-                  AND td.arrival_date IS NOT NULL
-                  AND DATE_ADD(td.arrival_date, INTERVAL td.period_of_stay MONTH) = DATE_ADD(CURDATE(), INTERVAL 1 MONTH)`);
-            const [admins] = await connection.execute(`SELECT id, name, email, phone FROM admins WHERE is_active=1 AND role IN ('super_admin','developer')`);
-            connection.release();
+            // Which (tenant, end date) pairs admins have already been told about.
+            await db.query(`
+                CREATE TABLE IF NOT EXISTS stay_expiry_admin_alerts (
+                    tenant_id INT NOT NULL,
+                    stay_end_date DATE NOT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (tenant_id, stay_end_date)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 
+            // "One month before" is worked out from the END date, so end dates such as 29-31 March are not missed.
+            // Dates are read as text: converting a DATE through toISOString() moved it a day back in IST.
+            const [rows] = await db.query(`
+                SELECT x.*, DATE_FORMAT(x.end_date, '%Y-%m-%d') AS stay_end_date,
+                       (DATE_SUB(x.end_date, INTERVAL 1 MONTH) = CURDATE()) AS due_today
+                FROM (
+                    SELECT t.id, t.full_name, t.email, t.country_code, t.phone, t.international_phone,
+                           td.room_id, p.name AS pg_name, r.room_number,
+                           DATE_ADD(td.arrival_date, INTERVAL td.period_of_stay MONTH) AS end_date
+                    FROM tenants t
+                    INNER JOIN tenant_details td ON td.tenant_id = t.id
+                    LEFT JOIN pgs p ON p.id = td.pg_id
+                    LEFT JOIN rooms r ON r.id = td.room_id
+                    WHERE t.role = 'tenant' AND t.is_active = 1 AND (t.status IS NULL OR t.status = 'active')
+                      AND td.period_of_stay BETWEEN 1 AND 12 AND td.arrival_date IS NOT NULL
+                ) x
+                WHERE DATE_SUB(x.end_date, INTERVAL 1 MONTH) BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 30 DAY)
+                ORDER BY x.room_id, x.end_date, x.full_name`);
+
+            // ---- 1) tenants: one personal reminder each
             let sent = 0;
-            for (const tenant of tenants) {
-                const endDate = new Date(tenant.stay_end_date).toISOString().slice(0,10);
-                const dedupeConnection = await db.getConnection();
-                const [dedupeResult] = await dedupeConnection.execute(
+            for (const tenant of rows.filter((t) => Number(t.due_today) === 1)) {
+                const endDate = tenant.stay_end_date;
+                const [dedupeResult] = await db.execute(
                     `INSERT IGNORE INTO tenant_stay_expiry_notifications (tenant_id, stay_end_date) VALUES (?, ?)`,
                     [tenant.id, endDate]
                 );
-                dedupeConnection.release();
                 if (dedupeResult.affectedRows === 0) continue;
                 const message = `Hello ${tenant.full_name}, your agreed stay at ${tenant.pg_name || 'Livinkey'} will end in one month (${endDate}), as per your agreement. Please contact the Super Admin if you require an extension.`;
-                // WhatsApp -> SMS -> e-mail (the dedicated e-mail is used when the chain reaches e-mail right away)
                 try {
                     await messagingService.sendMessage({
                         userId: tenant.id, userType: 'tenant', phone: tenant.phone, countryCode: tenant.country_code,
@@ -169,23 +184,71 @@ class NotificationEventManager {
                         richEmail: () => sendTenantStayExpiryEmail(tenant.email, tenant.full_name, tenant.pg_name, endDate)
                     });
                 } catch (e) { console.error('Tenant stay reminder failed on every channel:', tenant.id, e.message); }
+                await tenantNotificationService.sendTenantNotification(tenant.id, 'STAY_EXPIRY', { title: 'Stay Period Ending Soon', message });
+                sent++;
+            }
+
+            // ---- 2) admins: one message per room
+            const rooms = new Map();
+            for (const row of rows) {
+                if (!rooms.has(row.room_id)) rooms.set(row.room_id, []);
+                rooms.get(row.room_id).push(row);
+            }
+            const [admins] = await db.execute(`SELECT id, name, email, phone FROM admins WHERE is_active=1 AND role IN ('super_admin','developer')`);
+
+            for (const [roomId, members] of rooms) {
+                if (!members.some((m) => Number(m.due_today) === 1)) continue;
+
+                const [done] = await db.query(
+                    `SELECT tenant_id, DATE_FORMAT(stay_end_date, '%Y-%m-%d') AS d FROM stay_expiry_admin_alerts WHERE tenant_id IN (?)`,
+                    [members.map((m) => m.id)]
+                );
+                const covered = new Set(done.map((x) => `${x.tenant_id}|${x.d}`));
+                const ending = members.filter((m) => !covered.has(`${m.id}|${m.stay_end_date}`));
+                if (!ending.some((m) => Number(m.due_today) === 1)) continue;
+
+                // one statement, so two server processes cannot both claim the same room
+                const [claim] = await db.query(
+                    `INSERT IGNORE INTO stay_expiry_admin_alerts (tenant_id, stay_end_date) VALUES ?`,
+                    [ending.map((m) => [m.id, m.stay_end_date])]
+                );
+                if (claim.affectedRows === 0) continue;
+
+                const [[occupancy]] = await db.execute(
+                    `SELECT COUNT(*) AS c FROM tenants t INNER JOIN tenant_details td ON td.tenant_id = t.id
+                      WHERE td.room_id = ? AND t.role = 'tenant' AND t.is_active = 1 AND (t.status IS NULL OR t.status = 'active')`,
+                    [roomId]
+                );
+
+                const room = {
+                    pgName: members[0].pg_name || 'Livinkey',
+                    roomNumber: members[0].room_number || 'N/A',
+                    totalTenants: Number(occupancy.c),
+                    tenants: ending.map((m) => ({
+                        name: m.full_name,
+                        phone: normalizePhone(m.phone, m.country_code) || m.phone || m.international_phone || 'no phone',
+                        endDate: m.stay_end_date
+                    }))
+                };
+                const count = `Tenants in room: ${room.totalTenants}, stay ending: ${room.tenants.length}`;
+                const lines = room.tenants.map((t, i) => `${i + 1}. ${t.name}, ${t.phone}, ends ${fmtDate(t.endDate)}`).join('\n');
+                const body = `PG: ${room.pgName}\nRoom: ${room.roomNumber}\n${count}\n${lines}\nPlease contact about extension if required.`;
 
                 for (const admin of admins) {
                     if (!(await AppSettings.isAdminMessageEnabled(admin.id, 'tenant_stay_expiry'))) continue;
-                    const adminMessage = `Tenant ${tenant.full_name}'s agreed stay at ${tenant.pg_name || 'Livinkey'} will end in one month (${endDate}). Contact the tenant regarding extension if required.`;
                     try {
                         await messagingService.sendMessage({
                             userId: admin.id, userType: 'admin', phone: admin.phone, email: admin.email, name: admin.name,
-                            type: 'custom', title: 'Tenant stay ending soon', body: adminMessage,
-                            richEmail: () => sendAdminStayExpiryEmail(admin.email, admin.name, tenant.full_name, tenant.pg_name, endDate)
+                            type: 'custom', title: 'Room stay ending soon', body,
+                            richEmail: () => sendAdminStayExpiryEmail(admin.email, admin.name, room)
                         });
                     } catch (e) { console.error('Admin stay reminder failed on every channel:', admin.id, e.message); }
                 }
 
-                const messageData = NotificationService.generateNotificationMessages.tenantStayExpiry(tenant, endDate);
-                await NotificationService.sendNotificationToSuperAdmins('TENANT_STAY_EXPIRY', { ...messageData, entity_id: tenant.id, entity_type: 'tenant', link: `/tenants/${tenant.id}` });
-                await tenantNotificationService.sendTenantNotification(tenant.id, 'STAY_EXPIRY', { title: 'Stay Period Ending Soon', message });
-                sent++;
+                await NotificationService.sendNotificationToSuperAdmins('TENANT_STAY_EXPIRY', {
+                    ...NotificationService.generateNotificationMessages.roomStayExpiry(room),
+                    entity_id: ending[0].id, entity_type: 'tenant', link: `/tenants/${ending[0].id}`
+                });
             }
             return sent;
         } catch (error) {

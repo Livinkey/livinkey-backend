@@ -343,7 +343,7 @@ const getPaymentHistoryBulk = async (req, res) => {
                 WHERE bgm.tenant_id IN (?)
             ) o`;
 
-        const [[billPayments], [cashPayments], [paymentProofs]] = await Promise.all([
+        const [[billPayments], [cashPayments], [paymentProofs], [failedTransactions]] = await Promise.all([
             db.query(`
                 SELECT bp.*, ${BILL_COLUMNS}, o.owner_id
                 FROM ${BILL_OWNERS}
@@ -377,12 +377,19 @@ const getPaymentHistoryBulk = async (req, res) => {
                 INNER JOIN payment_proofs pp ON pp.id = o.proof_id
                 INNER JOIN bills b ON pp.bill_id = b.id
                 ${PLACE_JOINS}
-                ORDER BY pp.created_at DESC`, [ids, ids])
+                ORDER BY pp.created_at DESC`, [ids, ids]),
+            // Gateway attempts that did not go through (successful ones are already in bill_payments)
+            db.query(`
+                SELECT pt.id, pt.bill_id, pt.tenant_id, pt.amount, pt.payment_type AS payment_method, pt.status,
+                       COALESCE(pt.gateway_payment_id, pt.gateway_order_id) AS transaction_id, pt.created_at,
+                       pt.tenant_id AS owner_id
+                FROM payment_transactions pt
+                WHERE pt.tenant_id IN (?) AND pt.status IN ('failed', 'cancelled')`, [ids])
         ]);
 
         const MONEY = ["bill_total", "rent_amount", "electricity_amount", "maintenance_amount", "other_charges", "fine_amount"];
         const data = {};
-        ids.forEach(id => { data[id] = { online_payments: [], cash_payments: [], payment_proofs: [] }; });
+        ids.forEach(id => { data[id] = { online_payments: [], cash_payments: [], payment_proofs: [], transactions: [] }; });
         const add = (rows, key, amountField) => rows.forEach(({ owner_id, ...row }) => {
             [amountField, ...MONEY].forEach(f => { row[f] = parseFloat(row[f]) || 0; });
             data[owner_id]?.[key].push(row);
@@ -390,6 +397,7 @@ const getPaymentHistoryBulk = async (req, res) => {
         add(billPayments, "online_payments", "amount");
         add(cashPayments, "cash_payments", "amount");
         add(paymentProofs, "payment_proofs", "amount_paid");
+        add(failedTransactions, "transactions", "amount");
 
         return res.json({ success: true, data });
     } catch (error) {

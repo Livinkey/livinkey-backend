@@ -427,11 +427,9 @@ const generateNotificationMessages = {
         entity_id: tenant.id,
         entity_type: 'tenant'
     }),
-    tenantStayExpiry: (tenant, endDate) => ({
-        title: 'Tenant Stay Ends in One Month',
-        message: `${tenant.full_name}'s agreed stay ends in one month (${endDate}). Contact the Super Admin for an extension.`,
-        entity_id: tenant.id,
-        entity_type: 'tenant'
+    roomStayExpiry: (room) => ({
+        title: `Stay Ending: ${room.pgName}, Room ${room.roomNumber}`,
+        message: `${room.tenants.length} of ${room.totalTenants} tenant(s): ${room.tenants.map(t => `${t.name} (${t.phone}, ends ${t.endDate})`).join('; ')}`
     }),
     
     tenantRegistered: (tenant) => ({
