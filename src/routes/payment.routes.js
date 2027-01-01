@@ -57,6 +57,14 @@ router.get(
     paymentController.getPaymentStatus
 );
 
+// Payment history of many tenants at once (?ids=1,2,3)
+router.get(
+    "/history",
+    roleMiddleware("super_admin", "admin"),
+    permissionMiddleware("bills", "view"),
+    paymentController.getPaymentHistoryBulk
+);
+
 // Get payment history for a tenant
 router.get(
     "/history/:tenantId",

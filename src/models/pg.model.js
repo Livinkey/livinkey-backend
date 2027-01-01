@@ -388,31 +388,46 @@ const getAllPGs = async (search = null, isActive = null) => {
 
     const [pgRows] = await db.execute(baseQuery, params);
 
+    // Room totals and amenities for all listed PGs in two queries (was two queries per PG).
+    const roomsByPg = new Map();
+    const amenitiesByPg = new Map();
+    if (pgRows.length) {
+        const ids = pgRows.map(pg => pg.id);
+        const [[roomRows], [amenityRows]] = await Promise.all([
+            // FIXED: Only count active rooms
+            db.query(
+                `
+                SELECT
+                    f.pg_id,
+                    COUNT(DISTINCT r.id) as total_rooms,
+                    COALESCE(SUM(r.capacity), 0) as total_capacity,
+                    COALESCE(SUM(ro.occupied_count), 0) as total_occupied
+                FROM floors f
+                LEFT JOIN rooms r ON f.id = r.floor_id AND r.is_active = 1
+                LEFT JOIN room_occupancy ro ON r.id = ro.room_id
+                WHERE f.pg_id IN (?)
+                GROUP BY f.pg_id
+                `,
+                [ids]
+            ),
+            db.query(
+                `
+                SELECT pg_id, GROUP_CONCAT(DISTINCT amenity_name) as amenity_names
+                FROM pg_amenities
+                WHERE pg_id IN (?)
+                GROUP BY pg_id
+                `,
+                [ids]
+            )
+        ]);
+        roomRows.forEach(row => roomsByPg.set(row.pg_id, row));
+        amenityRows.forEach(row => amenitiesByPg.set(row.pg_id, row));
+    }
+
     const result = [];
     for (const pg of pgRows) {
-        // FIXED: Only count active rooms
-        const [roomData] = await db.execute(
-            `
-            SELECT
-                COUNT(DISTINCT r.id) as total_rooms,
-                COALESCE(SUM(r.capacity), 0) as total_capacity,
-                COALESCE(SUM(ro.occupied_count), 0) as total_occupied
-            FROM floors f
-            LEFT JOIN rooms r ON f.id = r.floor_id AND r.is_active = 1
-            LEFT JOIN room_occupancy ro ON r.id = ro.room_id
-            WHERE f.pg_id = ?
-            `,
-            [pg.id]
-        );
-
-        const [amenities] = await db.execute(
-            `
-            SELECT GROUP_CONCAT(DISTINCT amenity_name) as amenity_names
-            FROM pg_amenities
-            WHERE pg_id = ?
-            `,
-            [pg.id]
-        );
+        const roomData = [roomsByPg.get(pg.id)];
+        const amenities = [amenitiesByPg.get(pg.id)];
 
         result.push({
             ...pg,

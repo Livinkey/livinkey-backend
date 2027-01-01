@@ -316,6 +316,89 @@ const getPaymentHistory = async (req, res) => {
 };
 
 /**
+ * GET /payments/history?ids=1,2,3
+ * The same online / cash / proof rows as getPaymentHistory, for up to 500 tenants
+ * with three queries in total (the Payments page used to send one request per tenant).
+ */
+const getPaymentHistoryBulk = async (req, res) => {
+    try {
+        const ids = [...new Set(String(req.query.ids || "").split(",").map(Number).filter(n => Number.isInteger(n) && n > 0))];
+        if (!ids.length || ids.length > 500) {
+            return res.status(400).json({ success: false, message: "Send between 1 and 500 tenant ids." });
+        }
+
+        const BILL_COLUMNS = `b.total_amount as bill_total, b.billing_month, b.period_from, b.period_till,
+                b.status as bill_status, b.rent_amount, b.electricity_amount, b.maintenance_amount,
+                b.other_charges, b.fine_amount, b.sent_at as bill_date, b.valid_until as bill_due_date,
+                p.name as pg_name, r.room_number`;
+        const PLACE_JOINS = `LEFT JOIN tenant_details td ON b.tenant_id = td.tenant_id
+            LEFT JOIN pgs p ON td.pg_id = p.id
+            LEFT JOIN rooms r ON td.room_id = r.id`;
+        // (bill, tenant) pairs: the bill's own tenant plus everyone sharing its bill group
+        const BILL_OWNERS = `(
+                SELECT id AS bill_id, tenant_id AS owner_id FROM bills WHERE tenant_id IN (?)
+                UNION
+                SELECT bg.bill_id, bgm.tenant_id FROM bill_group_members bgm
+                INNER JOIN bill_groups bg ON bg.id = bgm.bill_group_id
+                WHERE bgm.tenant_id IN (?)
+            ) o`;
+
+        const [[billPayments], [cashPayments], [paymentProofs]] = await Promise.all([
+            db.query(`
+                SELECT bp.*, ${BILL_COLUMNS}, o.owner_id
+                FROM ${BILL_OWNERS}
+                INNER JOIN bills b ON b.id = o.bill_id
+                INNER JOIN bill_payments bp ON bp.bill_id = b.id
+                ${PLACE_JOINS}
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM payment_proofs pp
+                    WHERE pp.bill_id = bp.bill_id AND pp.transaction_id = bp.transaction_id
+                      AND pp.status IN ('pending', 'verified')
+                )
+                ORDER BY bp.created_at DESC`, [ids, ids]),
+            db.query(`
+                SELECT cp.*, ${BILL_COLUMNS}, a.name as verified_by_name, o.owner_id
+                FROM ${BILL_OWNERS}
+                INNER JOIN bills b ON b.id = o.bill_id
+                INNER JOIN cash_payments cp ON cp.bill_id = b.id
+                ${PLACE_JOINS}
+                LEFT JOIN admins a ON cp.verified_by = a.id
+                ORDER BY cp.created_at DESC`, [ids, ids]),
+            db.query(`
+                SELECT pp.*, ${BILL_COLUMNS}, o.owner_id
+                FROM (
+                    SELECT id AS proof_id, tenant_id AS owner_id FROM payment_proofs WHERE tenant_id IN (?)
+                    UNION
+                    SELECT pp2.id, bgm.tenant_id FROM bill_group_members bgm
+                    INNER JOIN bill_groups bg ON bg.id = bgm.bill_group_id
+                    INNER JOIN payment_proofs pp2 ON pp2.bill_id = bg.bill_id
+                    WHERE bgm.tenant_id IN (?)
+                ) o
+                INNER JOIN payment_proofs pp ON pp.id = o.proof_id
+                INNER JOIN bills b ON pp.bill_id = b.id
+                ${PLACE_JOINS}
+                ORDER BY pp.created_at DESC`, [ids, ids])
+        ]);
+
+        const MONEY = ["bill_total", "rent_amount", "electricity_amount", "maintenance_amount", "other_charges", "fine_amount"];
+        const data = {};
+        ids.forEach(id => { data[id] = { online_payments: [], cash_payments: [], payment_proofs: [] }; });
+        const add = (rows, key, amountField) => rows.forEach(({ owner_id, ...row }) => {
+            [amountField, ...MONEY].forEach(f => { row[f] = parseFloat(row[f]) || 0; });
+            data[owner_id]?.[key].push(row);
+        });
+        add(billPayments, "online_payments", "amount");
+        add(cashPayments, "cash_payments", "amount");
+        add(paymentProofs, "payment_proofs", "amount_paid");
+
+        return res.json({ success: true, data });
+    } catch (error) {
+        console.error("Get Bulk Payment History Error:", error);
+        return res.status(500).json({ success: false, message: "Could not load the payment history." });
+    }
+};
+
+/**
  * ============================================================
  * NEW: Admin receipt viewing.
  *
@@ -689,6 +772,7 @@ module.exports = {
     getPaymentStatus,
     handleWebhook,
     getPaymentHistory,
+    getPaymentHistoryBulk,
     getReceiptAdmin,
     downloadReceiptAdmin
 };

@@ -29,7 +29,10 @@ async function permittedModules(admin) {
 exports.getOverview = async (req, res) => {
     try {
         const allowed = await permittedModules(req.admin);
-        const can = (m) => allowed === null || allowed.has(m);
+        // ?sections=activity,admins,conversations -> skip every block the caller will not show.
+        const sections = req.query.sections ? new Set(String(req.query.sections).split(",")) : null;
+        const wants = (s) => !sections || sections.has(s);
+        const can = (m) => wants(m) && (allowed === null || allowed.has(m));
         const out = { generated_at: new Date().toISOString(), role: req.admin.role };
         const jobs = [];
 
@@ -151,7 +154,7 @@ exports.getOverview = async (req, res) => {
         }));
 
         // Recent admin actions
-        if (req.admin.role === "super_admin" || can("activity_logs")) jobs.push(safe(async () => {
+        if (wants("activity") && (req.admin.role === "super_admin" || allowed.has("activity_logs"))) jobs.push(safe(async () => {
             const rows = await many(`
                 SELECT id, actor_name, actor_position, action, module, entity_type, entity_id, created_at
                 FROM activity_logs WHERE actor_type='admin'
@@ -159,7 +162,7 @@ exports.getOverview = async (req, res) => {
             out.recent_activity = rows;
         }));
 
-        if (req.admin.role === "super_admin") jobs.push(safe(async () => {
+        if (wants("admins") && req.admin.role === "super_admin") jobs.push(safe(async () => {
             out.admins = await many(`
                 SELECT id, name, email, role, is_active, last_login_at, last_login_ip, login_count
                 FROM admins ORDER BY (last_login_at IS NULL), last_login_at DESC LIMIT 10`);
